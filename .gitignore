@@ -136,3 +136,9 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# --- AR Robot Battle (non-Unity parts)
+__pycache__/
+*.pyc
+firmware/**/.pio/
+firmware/**/include/secrets.h
