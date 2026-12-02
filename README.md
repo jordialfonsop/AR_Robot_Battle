@@ -5,9 +5,9 @@ wearing a Quest 3, and drive a real **ESP32/Arduino robot** with their Touch con
 passthrough they see the same virtual game layered on the physical arena. In the planned game,
 coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 
-> **Status: technical foundation.** The work so far covers connecting to the robots and driving
-> them from the Quest. Tracking, two-headset multiplayer and the game itself come next. See the
-> [milestones](#project-status).
+> **Status: technical foundation.** The work so far covers connecting to the robots, driving them
+> from the Quest, and tracking them with the passthrough camera. Two-headset multiplayer and the
+> game itself come next. See the [milestones](#project-status).
 
 ---
 
@@ -28,6 +28,7 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
   9. [Create the dev scene](#9-create-the-dev-scene)
   10. [Test in the Unity Editor](#10-test-in-the-unity-editor)
   11. [Build and run on the Quest 3](#11-build-and-run-on-the-quest-3)
+  12. [Set up robot tracking](#12-set-up-robot-tracking)
 - [Controls](#controls)
 - [Running the tests](#running-the-tests)
 - [Troubleshooting](#troubleshooting)
@@ -65,8 +66,11 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 - **Driving:** the Quest controllers are read with Unity's Input System, with a dead zone, an
   exponential curve and haptic feedback. The robot mixes throttle and steering into left/right
   wheel speeds.
-- **Tracking:** planned for milestone F2. AprilTag markers on the robots are detected through the
-  Quest 3 Passthrough Camera API.
+- **Tracking:** each robot carries a printed AprilTag on top, and the arena has one on the floor.
+  The app reads the Quest 3 passthrough camera, detects the tags with the native AprilTag library
+  on a worker thread, and intersects each tag's corner rays with the plane it sits on. That gives
+  every robot a position and heading in **arena coordinates**, and a coloured hologram ring follows
+  each physical robot. Details: [docs/TRACKING.md](docs/TRACKING.md).
 - **Multiplayer:** planned for milestone F3. Colocation and shared spatial anchors put both
   headsets in the same physical frame, and Netcode for GameObjects syncs state between them.
 
@@ -78,7 +82,7 @@ The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 |---|---|---|
 | F0 | Robot link & bring-up: protocol, firmware, simulator, PC drive tool | Code done, tested against the simulator. **Not yet tested on real hardware.** |
 | F1 | Drive from Quest: discovery, claim, controller driving, haptics, status label | Code done, Unity tests pass against the simulator. **Not yet run on a Quest.** |
-| F2 | Tracking: passthrough camera → AprilTag → robot pose in arena space | Not started |
+| F2 | Tracking: passthrough camera → AprilTag → robot pose in arena space | Code done; tests pass, including end-to-end detection on synthetic camera images. **Not yet run on a Quest.** |
 | F3 | Colocation & netcode: two headsets, shared anchor, NGO host/client | Not started |
 | F4 | Fusion & robustness: odometry + both headsets' observations, reconnects | Not started |
 | G1–G3 | The coin game (spawning, scoring, 2‑min timer, polish) | Deferred |
@@ -89,16 +93,20 @@ The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 AR_Robot_Battle/                 repo root = Unity project
 ├─ Assets/Game/
 │  ├─ Robots/                    RobotProtocol, RobotDiscovery, RobotLink, RobotDriver, RobotStatusHud
-│  ├─ Editor/                    project setup + "Add Robot Driver" menu items
-│  └─ Tests/EditMode/            protocol + simulator end-to-end tests
-├─ Packages/, ProjectSettings/   Unity 6000.3.29f1, URP, Meta XR SDK 209, OpenXR, Input System, NGO
+│  ├─ Tracking/                  PassthroughTagTracker, AprilTagDetector, TagGeometry, ArenaFrame,
+│  │                             RobotTracker, PoseFilter2D, RobotHologram, TrackingDebugHud
+│  ├─ Editor/                    project setup, "Add Robot Driver" / "Add Tracking" menus, tag export
+│  └─ Tests/EditMode/            protocol, simulator, tracking math + synthetic-image tests
+├─ Packages/, ProjectSettings/   Unity 6000.3.29f1, URP, Meta XR SDK 209 (Core + MRUK), OpenXR,
+│                                Input System, NGO, AprilTag (jp.keijiro.apriltag)
 ├─ firmware/robot/               PlatformIO project for the ESP32 robots
 ├─ tools/
 │  ├─ arrb/                      Python protocol, robot simulator, client
 │  ├─ robot_sim.py               run 1–2 simulated robots on the PC
 │  ├─ drive_test.py              drive a robot from the PC keyboard
 │  └─ tests/                     Python tests
-└─ docs/                         plan, protocol spec, Unity setup notes
+└─ docs/                         plan, protocol spec, tracking, Unity setup notes
+   └─ tags/                      printable AprilTags (SVG, A4)
 ```
 
 ---
@@ -373,6 +381,56 @@ the first free one by default, or click the left stick to switch.
 > Headset-to-headset multiplayer (a shared view of the arena) is milestone F3 and isn't built yet.
 > Right now, each player drives their own robot independently.
 
+### 12. Set up robot tracking
+
+The headset finds the robots by looking for printed **AprilTag** markers through its passthrough
+camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
+
+1. **Print the tags** in [docs/tags/](docs/tags):
+
+   | File | Tag | Black square |
+   |---|---|---|
+   | `tag0_120mm.svg` | Arena marker | 120 mm |
+   | `tag1_70mm.svg` | Robot 1 (Red) | 70 mm |
+   | `tag2_70mm.svg` | Robot 2 (Blue) | 70 mm |
+
+   - Open each file in a browser and print at **100 % / actual size** on **matte** paper. Check
+     the 100 mm ruler on the page, then measure the black square.
+   - To change the sizes, edit `DefaultTags` in `Assets/Game/Editor/TrackingMenu.cs`, then run
+     **AR Robot Battle → Tracking → Export Printable Tags (SVG)**. Also update the sizes on
+     `RobotTracker`.
+2. **Mount them:**
+   - **Arena marker:** tape it **flat on the floor** of the arena, e.g. in the centre. Its FRONT
+     arrow becomes the arena's forward direction.
+   - **Robot tags:** tape each one **flat on top of its robot**, centred, with the FRONT arrow
+     pointing to the robot's front. Leave the white margin visible.
+   - Measure each robot tag's **height above the floor**. You'll enter it in step 4.
+3. **OVRManager** (on the Camera Rig object in your dev scene):
+   - Set **Tracking Origin Type = Floor Level**.
+   - Under *Permission Requests On Startup*, tick **Passthrough Camera Access**.
+   - Then run **Meta → Tools → Project Setup Tool → Fix All** again. It adds the
+     `horizonos.permission.HEADSET_CAMERA` permission.
+4. **AR Robot Battle → Add Tracking To Scene**. This adds:
+   - the passthrough camera component (left camera, 1280×960, 30 fps)
+   - an `Arena` object
+   - a `Tracking` object (tag detector + robot tracker)
+   - a debug text panel on the right controller
+
+   On **Tracking → RobotTracker → Robots**, set **Tag Height** for each robot to the height you
+   measured.
+5. **Build and run** (or press Play over Quest Link; the camera API works over Link too). Allow
+   the camera permission when the headset asks.
+6. **Calibrate the arena:**
+   1. Stand where you'll play, look at the arena marker and hold still for about a second. The
+      debug panel shows `calibrating n/30`.
+   2. When it's done, the arena outline and a forward arrow appear on the floor.
+   3. To recalibrate, click the **right thumbstick** (or press **C** in the Editor).
+7. **Look at a robot:** a ring and heading arrow in its colour should sit around the physical robot
+   and follow it while you drive.
+   - The debug panel shows each robot's arena position, heading, speed and *size err*. A large size
+     error usually means the tag height is wrong.
+   - Green outlines on the tags are accepted sightings; orange outlines are rejected ones.
+
 ---
 
 ## Controls
@@ -385,6 +443,7 @@ the first free one by default, or click the left stick to switch.
 | **A** or **X** | E / gamepad South | Enable / disable motors |
 | **B** or **Y** | Space / gamepad East | **E‑STOP every robot** |
 | Left thumbstick click | Tab / Select | Release and switch to the next robot |
+| Right thumbstick click | C | Recalibrate the arena (look at the arena marker) |
 
 - **Arcade** scheme (set in the inspector): left stick Y is throttle and right stick X is steering.
 - Taking the headset off or opening the system menu disables the robot. Press **A** again to
@@ -402,6 +461,9 @@ python -m unittest discover -s tools/tests -v
 **Unity** (**Window → General → Test Runner → EditMode → Run All**):
 - The protocol tests always run. They check the C# encoding byte-for-byte against the Python
   implementation.
+- The tracking tests always run. They cover the geometry, filter and arena calibration, and
+  include end-to-end tests that render tags into synthetic camera images and run the real AprilTag
+  detector on them.
 - The end-to-end tests against the simulator run only when the simulator is running and the
   environment variables are set *before* starting Unity.
 
@@ -438,12 +500,19 @@ cd firmware/robot; pio run
 | Brown-outs or resets when the motors start | Use a battery that can supply the current, add a capacitor across VM/GND, and keep the ESP32 on a regulated supply. |
 | Status label shows squares or no text | Import TMP Essentials (**Window → TextMeshPro → Import TMP Essential Resources**). |
 | Pink materials | **AR Robot Battle → Setup → Apply Quest Project Settings** (assigns the URP asset). |
+| Tracking panel says *Waiting for camera* | The camera permission wasn't granted, or setup is incomplete. Tick **Passthrough Camera Access** on OVRManager, run **Fix All**, reinstall, and accept the permission prompt. In the Editor, Quest Link must be active. |
+| Camera runs but `tags 0`, even when looking at a tag | Move closer (under about 2 m) and improve the lighting. Make sure the print isn't glossy and the white margin is visible. For range, lower **Quad Decimate** to 1.5 on `PassthroughTagTracker`. If tags *never* decode, toggle **Flip Vertically** on `PassthroughTagTracker`. |
+| Arena never finishes calibrating | Hold your head still and keep the whole arena marker in view. The console says if the samples are too noisy. |
+| Robot hologram is offset from the robot, or its outline is orange | **Tag Height** / **Tag Size** on `RobotTracker` don't match the physical robot (check *size err* on the panel), or the tag isn't flat. |
+| Hologram points the wrong way | The tag's FRONT arrow must face the robot's front. Otherwise set **Yaw Offset Degrees**. |
 
 ## Further documentation
 
 - [docs/GAME_PLAN.md](docs/GAME_PLAN.md): the full plan: game design, tracking, multiplayer, milestones, risks.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): the robot UDP protocol, byte by byte, and the robot's
   safety rules.
+- [docs/TRACKING.md](docs/TRACKING.md): the tracking pipeline, coordinate frames, physical setup,
+  tuning, and what has been verified so far.
 - [docs/UNITY_SETUP.md](docs/UNITY_SETUP.md): Unity setup notes. Step 8 above is the complete
   version.
 - [firmware/robot/README.md](firmware/robot/README.md): firmware wiring and bring-up checklist.

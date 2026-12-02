@@ -3,7 +3,10 @@
     "rootNamespace": "ARRB",
     "references": [
         "Unity.InputSystem",
-        "Unity.TextMeshPro"
+        "Unity.TextMeshPro",
+        "AprilTag.Runtime",
+        "meta.xr.mrutilitykit",
+        "Oculus.VR"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

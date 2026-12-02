@@ -5,7 +5,8 @@
         "ARRB.Game",
         "Unity.TextMeshPro",
         "Unity.RenderPipelines.Core.Runtime",
-        "Unity.RenderPipelines.Universal.Runtime"
+        "Unity.RenderPipelines.Universal.Runtime",
+        "meta.xr.mrutilitykit"
     ],
     "includePlatforms": [
         "Editor"
