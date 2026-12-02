@@ -59,10 +59,14 @@ namespace ARRB.Robots
         RobotLinkState _lastState = RobotLinkState.Released;
         bool _lastFailsafe;
         int _skipRobotId = -1;
+        int _awaitingGrant = -1;
         float _nextDiscoveryPoll;
 
         InputAction _forward, _reverse, _steer, _arcadeThrottle, _arcadeSteer, _kbThrottle, _kbSteer;
         InputAction _toggleEnable, _estop, _nextRobot;
+
+        /// <summary>Change the robot-beacon port before the component is enabled (tests, several apps on one PC).</summary>
+        public void SetBeaconPort(int port) => beaconPort = port;
 
         // ------------------------------------------------------------ lifecycle
         void Awake() => CreateActions();
@@ -114,7 +118,9 @@ namespace ARRB.Robots
                 _nextDiscoveryPoll = Time.unscaledTime + 0.25f;
             }
 
+            _awaitingGrant = -1;
             if (Link == null) TryConnect();
+            bool sessionAllowsMotors = ApplyClaimGate();
 
             if (_nextRobot.WasPressedThisFrame()) SwitchToNextRobot();
             if (_estop.WasPressedThisFrame()) EStop();
@@ -123,7 +129,7 @@ namespace ARRB.Robots
             {
                 if (_toggleEnable.WasPressedThisFrame())
                 {
-                    if (Link.State == RobotLinkState.Owned)
+                    if (Link.State == RobotLinkState.Owned && sessionAllowsMotors)
                     {
                         Link.Enabled = !Link.Enabled;
                         Pulse(Link.Enabled ? 0.6f : 0.3f, Link.Enabled ? 0.12f : 0.06f);
@@ -134,13 +140,64 @@ namespace ARRB.Robots
                 ReadDriveInput(out float throttle, out float steer);
                 Throttle = throttle;
                 Steer = steer;
-                Link.SpeedCapPct = speedCapPct;
+                Link.SpeedCapPct = RobotClaimGate.TryGetActive(out var g)
+                    ? Mathf.Min(speedCapPct, g.SpeedCapPct(Link.RobotId))
+                    : speedCapPct;
                 Link.SetDrive(throttle, steer);
                 WatchLinkEvents();
             }
 
             StatusText = BuildStatus();
         }
+
+        // ------------------------------------------------------------ multiplayer arbitration
+        /// <summary>
+        /// In a multiplayer session the host decides who owns which robot. Returns false while the session
+        /// doesn't let this player run the motors (not granted yet, or frozen by the host).
+        /// </summary>
+        bool ApplyClaimGate()
+        {
+            if (Link == null || !RobotClaimGate.TryGetActive(out var gate)) return true;
+
+            switch (gate.Query(Link.RobotId))
+            {
+                case RobotClaimDecision.Denied:
+                    Debug.Log($"[ARRB] Robot {Link.RobotId} belongs to another player; releasing it.");
+                    _skipRobotId = Link.RobotId;
+                    DropLink(releaseGate: false);
+                    Pulse(0.8f, 0.2f);
+                    return false;
+                case RobotClaimDecision.Pending:
+                    gate.Request(Link.RobotId);
+                    _awaitingGrant = Link.RobotId;
+                    Link.Enabled = false;
+                    return false;
+            }
+            if (!gate.MotorsAllowed(Link.RobotId))
+            {
+                Link.Enabled = false;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>With a session active, only start a link once the host has granted the robot.</summary>
+        bool GateAllowsStart(byte robotId)
+        {
+            if (!RobotClaimGate.TryGetActive(out var gate)) return true;
+            switch (gate.Query(robotId))
+            {
+                case RobotClaimDecision.Granted: return true;
+                case RobotClaimDecision.Pending:
+                    gate.Request(robotId);
+                    _awaitingGrant = robotId;
+                    return false;
+                default: return false;
+            }
+        }
+
+        static bool OwnedByOtherPlayer(byte robotId) =>
+            RobotClaimGate.TryGetActive(out var gate) && gate.Query(robotId) == RobotClaimDecision.Denied;
 
         // ------------------------------------------------------------ robot selection
         void TryConnect()
@@ -149,13 +206,14 @@ namespace ARRB.Robots
             {
                 if (!IPAddress.TryParse(manualAddress.Trim(), out var ip)) return;
                 byte id = (byte)(preferredRobotId > 0 ? preferredRobotId : 1);
-                StartLink(id, new IPEndPoint(ip, manualPort), null);
+                if (GateAllowsStart(id)) StartLink(id, new IPEndPoint(ip, manualPort), null);
                 return;
             }
 
             DiscoveredRobot pick = null;
             foreach (var r in _known)
             {
+                if (OwnedByOtherPlayer(r.Beacon.RobotId)) continue;
                 if (preferredRobotId > 0)
                 {
                     if (r.Beacon.RobotId == preferredRobotId) { pick = r; break; }
@@ -166,7 +224,8 @@ namespace ARRB.Robots
             }
             if (pick == null && _skipRobotId >= 0 && preferredRobotId == 0)
                 _skipRobotId = -1;  // nothing else is free: allow the skipped one again next poll
-            if (pick != null) StartLink(pick.Beacon.RobotId, pick.CommandEndPoint, pick);
+            if (pick != null && GateAllowsStart(pick.Beacon.RobotId))
+                StartLink(pick.Beacon.RobotId, pick.CommandEndPoint, pick);
         }
 
         void StartLink(byte robotId, IPEndPoint ep, DiscoveredRobot info)
@@ -179,9 +238,10 @@ namespace ARRB.Robots
             Debug.Log($"[ARRB] Claiming robot {robotId} at {ep}");
         }
 
-        void DropLink()
+        void DropLink(bool releaseGate = true)
         {
             if (Link == null) return;
+            if (releaseGate && RobotClaimGate.TryGetActive(out var gate)) gate.Release(Link.RobotId);
             Link.SetDrive(0, 0);
             Link.Enabled = false;
             Link.Dispose();
@@ -326,16 +386,21 @@ namespace ARRB.Robots
             var sb = new StringBuilder(256);
             if (Link == null)
             {
-                sb.Append(_discovery == null && string.IsNullOrWhiteSpace(manualAddress)
+                if (_awaitingGrant >= 0) sb.Append($"Waiting for the host to grant robot #{_awaitingGrant}...");
+                else sb.Append(_discovery == null && string.IsNullOrWhiteSpace(manualAddress)
                     ? "Discovery not running"
                     : $"Searching for robots... ({_known.Count} seen)");
                 foreach (var r in _known)
-                    sb.Append($"\n  #{r.Beacon.RobotId} {r.Beacon.Name} {(r.IsFree ? "free" : "owned")}");
+                {
+                    string owner = OwnedByOtherPlayer(r.Beacon.RobotId) ? "other player" : r.IsFree ? "free" : "owned";
+                    sb.Append($"\n  #{r.Beacon.RobotId} {r.Beacon.Name} {owner}");
+                }
                 return sb.ToString();
             }
 
             string name = CurrentRobot != null ? CurrentRobot.Beacon.Name : $"#{Link.RobotId}";
             sb.Append($"<b>{name}</b>  {Link.State}");
+            if (_awaitingGrant == Link.RobotId) sb.Append("  <color=#FFAA00>waiting for host</color>");
             if (Link.TryGetTelemetry(out var t, out double age))
             {
                 string motor = !t.Enabled ? "<color=#AAAAAA>DISABLED (press A)</color>"

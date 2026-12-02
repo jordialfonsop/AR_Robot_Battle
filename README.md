@@ -6,8 +6,8 @@ passthrough they see the same virtual game layered on the physical arena. In the
 coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 
 > **Status: technical foundation.** The work so far covers connecting to the robots, driving them
-> from the Quest, and tracking them with the passthrough camera. Two-headset multiplayer and the
-> game itself come next. See the [milestones](#project-status).
+> from the Quest, tracking them with the passthrough camera, and colocated two-headset multiplayer.
+> Sensor fusion and the game itself come next. See the [milestones](#project-status).
 
 ---
 
@@ -29,6 +29,7 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
   10. [Test in the Unity Editor](#10-test-in-the-unity-editor)
   11. [Build and run on the Quest 3](#11-build-and-run-on-the-quest-3)
   12. [Set up robot tracking](#12-set-up-robot-tracking)
+  13. [Play with two headsets](#13-play-with-two-headsets)
 - [Controls](#controls)
 - [Running the tests](#running-the-tests)
 - [Troubleshooting](#troubleshooting)
@@ -71,8 +72,16 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
   on a worker thread, and intersects each tag's corner rays with the plane it sits on. That gives
   every robot a position and heading in **arena coordinates**, and a coloured hologram ring follows
   each physical robot. Details: [docs/TRACKING.md](docs/TRACKING.md).
-- **Multiplayer:** planned for milestone F3. Colocation and shared spatial anchors put both
-  headsets in the same physical frame, and Netcode for GameObjects syncs state between them.
+- **Multiplayer:**
+  - **Joining:** the first headset to start hosts a Netcode for GameObjects session; the others
+    find it on the LAN and join automatically.
+  - **Shared arena:** the host anchors the arena at the floor marker with a Meta **shared spatial
+    anchor**, so every headset uses the same physical frame. If anchor sharing fails, each headset
+    calibrates from the marker itself.
+  - **Robot ownership:** the host decides who drives which robot.
+  - **Poses:** clients send their tag sightings to the host, which fuses them and replicates every
+    robot's pose to everyone.
+  - Details: [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
 The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 
@@ -83,7 +92,7 @@ The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 | F0 | Robot link & bring-up: protocol, firmware, simulator, PC drive tool | Code done, tested against the simulator. **Not yet tested on real hardware.** |
 | F1 | Drive from Quest: discovery, claim, controller driving, haptics, status label | Code done, Unity tests pass against the simulator. **Not yet run on a Quest.** |
 | F2 | Tracking: passthrough camera → AprilTag → robot pose in arena space | Code done; tests pass, including end-to-end detection on synthetic camera images. **Not yet run on a Quest.** |
-| F3 | Colocation & netcode: two headsets, shared anchor, NGO host/client | Not started |
+| F3 | Colocation & netcode: two headsets, shared anchor, NGO host/client | Code done; unit tests and a two-process host/client smoke test pass. **Not yet run on two headsets** (anchor sharing untested). |
 | F4 | Fusion & robustness: odometry + both headsets' observations, reconnects | Not started |
 | G1–G3 | The coin game (spawning, scoring, 2‑min timer, polish) | Deferred |
 
@@ -95,8 +104,12 @@ AR_Robot_Battle/                 repo root = Unity project
 │  ├─ Robots/                    RobotProtocol, RobotDiscovery, RobotLink, RobotDriver, RobotStatusHud
 │  ├─ Tracking/                  PassthroughTagTracker, AprilTagDetector, TagGeometry, ArenaFrame,
 │  │                             RobotTracker, PoseFilter2D, RobotHologram, TrackingDebugHud
-│  ├─ Editor/                    project setup, "Add Robot Driver" / "Add Tracking" menus, tag export
-│  └─ Tests/EditMode/            protocol, simulator, tracking math + synthetic-image tests
+│  ├─ Networking/                ArenaSession, SessionDiscovery, NetworkedRobot, NetSessionState,
+│  │                             ArenaAnchorSync
+│  ├─ Editor/                    project setup, "Add Robot Driver" / "Add Tracking" / "Add Multiplayer"
+│  │                             menus, tag export, net smoke-test build
+│  └─ Tests/                     EditMode tests (protocol, simulator, tracking, networking) and
+│                                NetSmoke (headless two-process multiplayer test scene)
 ├─ Packages/, ProjectSettings/   Unity 6000.3.29f1, URP, Meta XR SDK 209 (Core + MRUK), OpenXR,
 │                                Input System, NGO, AprilTag (jp.keijiro.apriltag)
 ├─ firmware/robot/               PlatformIO project for the ESP32 robots
@@ -104,8 +117,9 @@ AR_Robot_Battle/                 repo root = Unity project
 │  ├─ arrb/                      Python protocol, robot simulator, client
 │  ├─ robot_sim.py               run 1–2 simulated robots on the PC
 │  ├─ drive_test.py              drive a robot from the PC keyboard
+│  ├─ net_smoke.py               two-process multiplayer smoke test (host + client + 2 sim robots)
 │  └─ tests/                     Python tests
-└─ docs/                         plan, protocol spec, tracking, Unity setup notes
+└─ docs/                         plan, protocol, tracking, multiplayer, Unity setup notes
    └─ tags/                      printable AprilTags (SVG, A4)
 ```
 
@@ -378,8 +392,7 @@ controllers work in Play mode too.
 For two players, install the same build on both headsets. Each player claims a different robot:
 the first free one by default, or click the left stick to switch.
 
-> Headset-to-headset multiplayer (a shared view of the arena) is milestone F3 and isn't built yet.
-> Right now, each player drives their own robot independently.
+> Without the multiplayer setup in step 13, each player drives their own robot independently.
 
 ### 12. Set up robot tracking
 
@@ -431,6 +444,35 @@ camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
      error usually means the tag height is wrong.
    - Green outlines on the tags are accepted sightings; orange outlines are rejected ones.
 
+### 13. Play with two headsets
+
+Both headsets join one session, share the arena frame and see each robot in the same place. Design
+details are in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
+
+1. In the dev scene, run **AR Robot Battle → Add Multiplayer To Scene**. This adds:
+   - `NetworkManager` + `ArenaSession` (auto host/join over the LAN)
+   - `NetSession` (session state + shared arena anchor)
+   - `NetRobot_1` and `NetRobot_2`
+   - Meta anchor-sharing support (enabled in the project config)
+   - the scene, added to the build list
+2. **Save the scene**, run **Meta → Tools → Project Setup Tool → Fix All**, then build and install
+   the **same build on both headsets**.
+3. On **each headset**, turn on **Settings → Privacy & Safety → Device Permissions → Enhanced
+   Spatial Services**. Anchor sharing needs it. Put both headsets on the **same Wi‑Fi as the
+   robots**.
+4. **Start the first headset.** After about 3 s without finding a session it becomes the **host**.
+   Look at the arena marker to calibrate. The debug panel shows `Session: Hosting`, then `arena
+   anchor shared`.
+5. **Start the second headset.** It joins automatically (`Session: Connected to host`), loads the
+   shared anchor (`Alignment: SharedAnchor`), and the arena outline appears in the same place as on
+   the host.
+   - If the anchor can't be loaded, it falls back to calibrating from the arena marker (`Alignment:
+     Marker`). Look at the marker.
+   - The *marker check* line should stay within a couple of centimetres.
+6. **Robots:** each player is **granted a different robot by the host**. A robot another player
+   owns is skipped. Press **A** to enable yours. Both players see both robots' holograms; when you
+   can't see a robot yourself, the host's pose is shown.
+
 ---
 
 ## Controls
@@ -444,6 +486,7 @@ camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
 | **B** or **Y** | Space / gamepad East | **E‑STOP every robot** |
 | Left thumbstick click | Tab / Select | Release and switch to the next robot |
 | Right thumbstick click | C | Recalibrate the arena (look at the arena marker) |
+| — | H / J / L (Editor) | Multiplayer: host / join / leave the session |
 
 - **Arcade** scheme (set in the inspector): left stick Y is throttle and right stick X is steering.
 - Taking the headset off or opening the system menu disables the robot. Press **A** again to
@@ -479,6 +522,32 @@ Then, in a second PowerShell window, set the variables and start Unity from that
 $env:ARRB_SIM_PORT = "47210"; $env:ARRB_SIM_BEACON_PORT = "47211"
 ```
 
+**Multiplayer, two processes:** builds a headless Windows player of a test scene, then runs it as
+host + client with two simulated robots.
+
+1. Build the test player:
+
+   ```powershell
+   & "C:\Program Files\Unity\Hub\Editor\6000.3.29f1\Editor\Unity.exe" -batchmode -quit -projectPath . -buildTarget Win64 -executeMethod ARRB.EditorTools.NetSmokeBuild.Build -arrbBuildDir Builds/NetSmoke
+   ```
+
+2. Run the test:
+
+   ```powershell
+   python tools/net_smoke.py Builds/NetSmoke/NetSmoke.exe
+   ```
+
+It checks:
+- session join
+- each player owning a different robot
+- both sides agreeing on ownership
+- replicated pose accuracy
+- client observations reaching the host
+- robots being freed when a player leaves
+
+Close Unity first: the project can't be open twice. The build switches the project to Windows, so
+re-open it with Android afterwards.
+
 **Firmware:** compile both robot builds without uploading:
 
 ```powershell
@@ -505,6 +574,9 @@ cd firmware/robot; pio run
 | Arena never finishes calibrating | Hold your head still and keep the whole arena marker in view. The console says if the samples are too noisy. |
 | Robot hologram is offset from the robot, or its outline is orange | **Tag Height** / **Tag Size** on `RobotTracker` don't match the physical robot (check *size err* on the panel), or the tag isn't flat. |
 | Hologram points the wrong way | The tag's FRONT arrow must face the robot's front. Otherwise set **Yaw Offset Degrees**. |
+| Both headsets host (two separate sessions) | They didn't see each other's beacon (UDP 4212). Check they're on the same Wi‑Fi and the router has no client isolation, then restart the second headset. In the Editor, press **J** to join. |
+| *Alignment: Marker* instead of *SharedAnchor* | Anchor sharing failed (see the *Alignment* status). Turn on **Enhanced Spatial Services** on both headsets, accept the spatial data prompt, make sure the headsets have internet access, and run **Fix All**. Marker alignment still works; look at the arena marker. |
+| *Waiting for the host to grant robot* forever | The other player owns it. Click the left stick to try another robot, or make sure the host is still running. |
 
 ## Further documentation
 
@@ -513,6 +585,8 @@ cd firmware/robot; pio run
   safety rules.
 - [docs/TRACKING.md](docs/TRACKING.md): the tracking pipeline, coordinate frames, physical setup,
   tuning, and what has been verified so far.
+- [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md): session discovery, shared arena anchor, robot
+  ownership, pose fusion and replication, testing.
 - [docs/UNITY_SETUP.md](docs/UNITY_SETUP.md): Unity setup notes. Step 8 above is the complete
   version.
 - [firmware/robot/README.md](firmware/robot/README.md): firmware wiring and bring-up checklist.

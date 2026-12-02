@@ -41,6 +41,10 @@ namespace ARRB.Tracking
         public ArenaCalibrationResult LastCalibration { get; private set; }
         /// <summary>Increments every time the arena pose changes; consumers reset state derived from old coordinates.</summary>
         public int CalibrationVersion { get; private set; }
+        /// <summary>True while the arena pose is driven by a spatial anchor (see <see cref="FollowAnchor"/>).</summary>
+        public bool IsFollowingAnchor => _anchor != null;
+
+        Transform _anchor;
         public Vector2 Size => arenaSize;
 
         /// <summary>Raised when a calibration completes (arena coordinates changed).</summary>
@@ -65,13 +69,40 @@ namespace ARRB.Tracking
 
         void Update()
         {
-            if (_recalibrate.WasPressedThisFrame()) BeginCalibration();
+            if (_recalibrate != null && _recalibrate.WasPressedThisFrame()) BeginCalibration();
+            if (_anchor != null) SnapToAnchor();
         }
 
+        /// <summary>Start (re)calibrating from the arena marker. Stops following any anchor.</summary>
         public void BeginCalibration()
         {
             _calibrator.Clear();
             IsCalibrating = true;
+            _anchor = null;
+        }
+
+        /// <summary>
+        /// Make the arena follow a spatial anchor placed at the arena origin (floor, +Z forward). The headset keeps
+        /// correcting the anchor's pose, so the arena stays put as tracking drifts; with a shared anchor every
+        /// headset gets the same physical frame.
+        /// </summary>
+        public void FollowAnchor(Transform anchor)
+        {
+            _anchor = anchor;
+            IsCalibrating = false;
+            SnapToAnchor();
+            IsCalibrated = true;
+            CalibrationVersion++;
+            BuildVisuals();
+            Calibrated?.Invoke();
+        }
+
+        void SnapToAnchor()
+        {
+            var p = _anchor.position;
+            float yaw = _anchor.eulerAngles.y;   // keep the arena level even if the anchor is slightly tilted
+            transform.SetPositionAndRotation(p, Quaternion.Euler(0, yaw, 0));
+            FloorY = p.y;
         }
 
         /// <summary>Feed an arena-marker sighting solved on <see cref="FloorY"/>. Ignored unless calibrating.</summary>

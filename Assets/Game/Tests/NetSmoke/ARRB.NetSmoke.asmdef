@@ -1,0 +1,20 @@
+{
+    "name": "ARRB.NetSmoke",
+    "rootNamespace": "ARRB.Tests.NetSmoke",
+    "references": [
+        "ARRB.Game",
+        "Unity.Netcode.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor",
+        "WindowsStandalone64"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

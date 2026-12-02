@@ -37,6 +37,7 @@ namespace ARRB.Tracking
         public float SecondsSinceSeen;
         public float LastSizeError;   // |measured / known tag size - 1| of the last sighting
         public int Sightings;
+        public bool FromRemote;       // pose comes from another headset (multiplayer host), not this camera
     }
 
     /// <summary>
@@ -80,6 +81,15 @@ namespace ARRB.Tracking
         public IReadOnlyDictionary<int, (TagPlaneSolution solution, double time, bool accepted)> LastSolutions => _lastSolutions;
 
         public int RejectedSightings { get; private set; }
+        public int RemoteObservations { get; private set; }
+
+        /// <summary>Raised for every accepted robot sighting from this headset's camera (before filtering).</summary>
+        public event System.Action<RobotObservation> Observed;
+
+        /// <summary>Arena-marker check while not calibrating: marker position/yaw in the current arena frame (~0 when aligned).</summary>
+        public Vector2 ArenaMarkerOffset { get; private set; }
+        public float ArenaMarkerYawError { get; private set; }
+        public double ArenaMarkerCheckTime { get; private set; } = double.NegativeInfinity;
 
         sealed class RobotState
         {
@@ -94,6 +104,7 @@ namespace ARRB.Tracking
         readonly Dictionary<int, RobotState> _byTag = new Dictionary<int, RobotState>();
         readonly Dictionary<int, RobotState> _byRobot = new Dictionary<int, RobotState>();
         readonly Dictionary<int, (TagPlaneSolution, double, bool)> _lastSolutions = new Dictionary<int, (TagPlaneSolution, double, bool)>();
+        readonly Dictionary<int, RemotePoseProvider> _remote = new Dictionary<int, RemotePoseProvider>();
         bool _initialized;
         int _arenaVersion = -1;
 
@@ -151,7 +162,15 @@ namespace ARRB.Tracking
                     {
                         bool ok = a.Squareness <= maxSquareness;
                         _lastSolutions[s.TagId] = (a, s.CaptureTime, ok);
-                        if (ok) arena.AddCalibrationSample(a, s.CameraPosition);
+                        if (!ok) continue;
+                        if (arena.IsCalibrating) arena.AddCalibrationSample(a, s.CameraPosition);
+                        else if (arena.IsCalibrated)
+                        {
+                            // Verification: where does the marker land in the current arena frame? ~0 when aligned.
+                            ArenaMarkerOffset = arena.WorldToArena(a.Center);
+                            ArenaMarkerYawError = arena.WorldYawToArena(a.YawDegrees);
+                            ArenaMarkerCheckTime = s.CaptureTime;
+                        }
                     }
                     continue;
                 }
@@ -177,19 +196,64 @@ namespace ARRB.Tracking
                 Vector3 right = new Vector3(fwd.z, 0, -fwd.x);
                 Vector3 robotWorld = sol.Center - right * b.TagOffset.x - fwd * b.TagOffset.y;
 
-                Vector2 arenaPos = arena.WorldToArena(robotWorld);
-                float arenaYaw = arena.WorldYawToArena(worldYaw);
-                if (st.Filter.Update(arenaPos, arenaYaw, s.CaptureTime))
+                var obs = new RobotObservation
                 {
-                    st.LastSeen = s.CaptureTime;
-                    st.LastSizeError = sizeErr;
-                    st.Sightings++;
-                }
-                else RejectedSightings++;
+                    RobotId = b.RobotId,
+                    ArenaPosition = arena.WorldToArena(robotWorld),
+                    ArenaYaw = arena.WorldYawToArena(worldYaw),
+                    CaptureTime = s.CaptureTime,
+                    SizeError = sizeErr,
+                };
+                ApplyMeasurement(st, obs);
+                Observed?.Invoke(obs);
             }
         }
 
-        public bool TryGetRobot(int robotId, out TrackedRobotState state)
+        /// <summary>
+        /// Adds a robot measurement that is already in arena coordinates, e.g. from another headset's camera
+        /// (multiplayer host fusing every player's sightings). <paramref name="captureTime"/> is on this device's
+        /// <see cref="TrackingClock"/>.
+        /// </summary>
+        public void IngestArenaObservation(int robotId, Vector2 arenaPosition, float arenaYaw, double captureTime, float sizeError)
+        {
+            if (arena == null) return;
+            EnsureInitialized();
+            SyncArenaVersion();
+            if (!_byRobot.TryGetValue(robotId, out var st)) return;
+            RemoteObservations++;
+            ApplyMeasurement(st, new RobotObservation
+            {
+                RobotId = robotId, ArenaPosition = arenaPosition, ArenaYaw = arenaYaw,
+                CaptureTime = captureTime, SizeError = sizeError,
+            });
+        }
+
+        void ApplyMeasurement(RobotState st, in RobotObservation o)
+        {
+            if (st.Filter.Update(o.ArenaPosition, o.ArenaYaw, o.CaptureTime))
+            {
+                if (o.CaptureTime > st.LastSeen) st.LastSeen = o.CaptureTime;
+                st.LastSizeError = o.SizeError;
+                st.Sightings++;
+            }
+            else RejectedSightings++;
+        }
+
+        /// <summary>
+        /// Registers a fallback pose source for a robot (multiplayer: the host's replicated pose). Used when this
+        /// headset doesn't currently see the robot itself. Pass null to remove. The provider fills arena fields only.
+        /// </summary>
+        public void RegisterRemotePose(int robotId, RemotePoseProvider provider)
+        {
+            if (provider == null) _remote.Remove(robotId);
+            else _remote[robotId] = provider;
+        }
+
+        /// <summary>
+        /// Best available pose: this headset's own tracking when it sees the robot, otherwise (if
+        /// <paramref name="includeRemote"/>) the remote/host pose.
+        /// </summary>
+        public bool TryGetRobot(int robotId, out TrackedRobotState state, bool includeRemote = true)
         {
             state = default;
             if (arena == null) return false;
@@ -203,8 +267,19 @@ namespace ARRB.Tracking
             state.LastSizeError = st.LastSizeError;
             state.SecondsSinceSeen = st.Filter.Initialized ? (float)(now - st.LastSeen) : float.PositiveInfinity;
             state.IsTracked = state.HasPose && state.SecondsSinceSeen <= lostAfterSeconds;
-            if (!state.HasPose) return true;
 
+            if (!state.IsTracked && includeRemote && _remote.TryGetValue(robotId, out var provider) &&
+                provider(out var remote) && remote.HasPose && (remote.IsTracked || !state.HasPose))
+            {
+                remote.RobotId = robotId;
+                remote.FromRemote = true;
+                remote.WorldPosition = arena.ArenaToWorld(remote.ArenaPosition);
+                remote.WorldYaw = arena.ArenaYawToWorld(remote.ArenaYaw);
+                state = remote;
+                return true;
+            }
+
+            if (!state.HasPose) return true;
             st.Filter.Predict(now, out var pos, out var yaw);
             state.ArenaPosition = pos;
             state.ArenaYaw = yaw;
@@ -226,4 +301,16 @@ namespace ARRB.Tracking
             }
         }
     }
+
+    /// <summary>One accepted robot measurement in arena coordinates.</summary>
+    public struct RobotObservation
+    {
+        public int RobotId;
+        public Vector2 ArenaPosition;
+        public float ArenaYaw;
+        public double CaptureTime;
+        public float SizeError;
+    }
+
+    public delegate bool RemotePoseProvider(out TrackedRobotState state);
 }

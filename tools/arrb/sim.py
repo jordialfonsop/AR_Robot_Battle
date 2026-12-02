@@ -32,14 +32,15 @@ class SimRobot:
 
     def __init__(self, robot_id: int = 1, name: str = "Red", color_hex: str = "FF3030",
                  cmd_port: int = p.DEFAULT_CMD_PORT, bind_host: str = "0.0.0.0",
-                 beacon_port: int = p.BEACON_PORT,
+                 beacon_port=p.BEACON_PORT,
                  beacon_targets: Optional[Iterable[str]] = ("<broadcast>", "127.0.0.1"),
                  fw_version: str = "sim-0.1.0", verbose: bool = False):
         self.robot_id = robot_id
         self.name = name
         self.color_hex = color_hex
         self.fw_version = fw_version
-        self.beacon_port = beacon_port
+        # one port or several (several local listeners, e.g. two app instances on one PC)
+        self.beacon_ports = [beacon_port] if isinstance(beacon_port, int) else list(beacon_port)
         self.beacon_targets: List[str] = list(beacon_targets or [])
         self.verbose = verbose
 
@@ -246,7 +247,8 @@ class SimRobot:
     def _send_beacon(self) -> None:
         b = p.Beacon(self.robot_id, self.name, self.color_hex, self.cmd_port, self.fw_version, self.owner_token)
         for host in self.beacon_targets:
-            self._send(b.pack(), (host, self.beacon_port))
+            for port in self.beacon_ports:
+                self._send(b.pack(), (host, port))
 
     def _send(self, data: bytes, addr: Optional[Addr]) -> None:
         if addr is None:

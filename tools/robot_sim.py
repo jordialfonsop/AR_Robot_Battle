@@ -26,7 +26,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--robots", type=int, default=1, choices=[1, 2])
     ap.add_argument("--port", type=int, default=p.DEFAULT_CMD_PORT, help="command port of robot 1 (+2 per robot)")
-    ap.add_argument("--beacon-port", type=int, default=p.BEACON_PORT)
+    ap.add_argument("--beacon-port", type=int, nargs="+", default=[p.BEACON_PORT],
+                    help="beacon destination port(s); several for multiple apps on one PC")
     ap.add_argument("--local-only", action="store_true", help="send beacons only to 127.0.0.1")
     ap.add_argument("-q", "--quiet", action="store_true")
     args = ap.parse_args()

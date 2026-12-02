@@ -6,7 +6,9 @@
         "Unity.TextMeshPro",
         "AprilTag.Runtime",
         "meta.xr.mrutilitykit",
-        "Oculus.VR"
+        "Oculus.VR",
+        "Unity.Netcode.Runtime",
+        "Unity.Networking.Transport"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

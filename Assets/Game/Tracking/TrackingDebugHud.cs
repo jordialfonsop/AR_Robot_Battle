@@ -75,9 +75,37 @@ namespace ARRB.Tracking
                                $"yaw {r.ArenaYaw:+0;-0}°  v {r.ArenaVelocity.magnitude:F2} m/s  size err {r.LastSizeError * 100f:F0}%\n");
                 }
                 _sb.Append($"rejected sightings: {robotTracker.RejectedSightings}");
+                if (robotTracker.RemoteObservations > 0) _sb.Append($"  from other headsets: {robotTracker.RemoteObservations}");
+                _sb.Append('\n');
+                if (a.IsCalibrated && TrackingClock.Now - robotTracker.ArenaMarkerCheckTime < 1.0)
+                    _sb.Append($"marker check: {robotTracker.ArenaMarkerOffset.magnitude * 100f:F1} cm, " +
+                               $"{Mathf.Abs(robotTracker.ArenaMarkerYawError):F1}°\n");
             }
+
+            AppendSession();
             return _sb.ToString();
         }
+
+        void AppendSession()
+        {
+            if (_session == null) _session = FindFirstObjectByType<ARRB.Networking.ArenaSession>();
+            if (_anchorSync == null) _anchorSync = FindFirstObjectByType<ARRB.Networking.ArenaAnchorSync>();
+            if (_session == null) return;
+            _sb.Append($"<b>Session</b> {_session.Status}\n");
+            if (_anchorSync != null && _anchorSync.IsSpawned)
+                _sb.Append($"<b>Alignment</b> {_anchorSync.Alignment}: {_anchorSync.Status}\n");
+            foreach (var r in ARRB.Networking.NetworkedRobot.Spawned.Values)
+            {
+                ulong owner = r.Owner.Value;
+                string who = owner == ARRB.Networking.RobotOwnership.None ? "free"
+                    : owner == r.NetworkManager.LocalClientId ? "you" : $"player {owner}";
+                _sb.Append($"  robot {r.RobotId}: {who}{(r.MotorsAllowed.Value ? "" : " (frozen)")}" +
+                           $"  obs sent {r.ObservationsSent} / recv {r.ObservationsReceived}\n");
+            }
+        }
+
+        ARRB.Networking.ArenaSession _session;
+        ARRB.Networking.ArenaAnchorSync _anchorSync;
 
         void DrawOutlines()
         {
