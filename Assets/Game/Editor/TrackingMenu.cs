@@ -17,10 +17,18 @@ namespace ARRB.EditorTools
         [MenuItem("AR Robot Battle/Add Tracking To Scene")]
         static void AddTracking()
         {
-            if (Object.FindFirstObjectByType<RobotTracker>() != null)
+            var existing = Object.FindFirstObjectByType<RobotTracker>();
+            if (existing != null)
             {
-                Debug.Log("[ARRB] Scene already has tracking.");
-                Selection.activeObject = Object.FindFirstObjectByType<RobotTracker>();
+                // Scenes made before F4: add the odometry feeder if it's missing.
+                if (existing.GetComponent<RobotOdometryFeeder>() == null)
+                {
+                    var f = Undo.AddComponent<RobotOdometryFeeder>(existing.gameObject);
+                    SetRef(f, "tracker", existing);
+                    Debug.Log("[ARRB] Added RobotOdometryFeeder to the existing tracking.");
+                }
+                else Debug.Log("[ARRB] Scene already has tracking.");
+                Selection.activeObject = existing;
                 return;
             }
             var mat = GetOrCreateLineMaterial();
@@ -53,6 +61,10 @@ namespace ARRB.EditorTools
             SetRef(robotTracker, "tagTracker", tagTracker);
             SetRef(robotTracker, "arena", arena);
             SetRef(robotTracker, "lineMaterial", mat);
+            var feeder = trackingGo.AddComponent<RobotOdometryFeeder>();
+            SetRef(feeder, "tracker", robotTracker);
+            var robotDriver = Object.FindFirstObjectByType<ARRB.Robots.RobotDriver>();
+            if (robotDriver != null) SetRef(feeder, "driver", robotDriver);
 
             // Debug panel: on the right controller if a Meta rig is present, else in front of the camera.
             var hudGo = new GameObject("TrackingDebugHud");

@@ -58,6 +58,9 @@ namespace ARRB.EditorTools
             var tracker = new GameObject("Tracking").AddComponent<RobotTracker>();
             Set(tracker, "arena", arena);
             var driver = new GameObject("RobotDriver").AddComponent<RobotDriver>();
+            var feeder = tracker.gameObject.AddComponent<RobotOdometryFeeder>();
+            Set(feeder, "tracker", tracker);
+            Set(feeder, "driver", driver);
 
             var sessionGo = new GameObject("NetSession");
             sessionGo.AddComponent<NetworkObject>();

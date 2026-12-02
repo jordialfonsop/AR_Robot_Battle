@@ -12,7 +12,8 @@ namespace ARRB.Networking
         public float X, Z, Yaw, VelX, VelZ;
         public double ServerTime;     // when this pose was valid (server clock)
         public float SecondsSinceSeen;
-        public byte HasPose, Tracked;
+        public float PositionStd;
+        public byte HasPose, Tracked, Mode, HasOdometry;
     }
 
     /// <summary>Pure ownership rule (unit-tested): who may take a robot.</summary>
@@ -48,6 +49,8 @@ namespace ARRB.Networking
 
         public int ObservationsReceived { get; private set; }
         public int ObservationsSent { get; private set; }
+        public int OdometrySent { get; private set; }
+        public int OdometryReceived { get; private set; }
 
         RobotTracker _tracker;
         float _nextPoseSend;
@@ -60,6 +63,7 @@ namespace ARRB.Networking
             if (_tracker != null)
             {
                 _tracker.Observed += OnLocalObservation;
+                _tracker.LocalOdometry += OnLocalOdometry;
                 _tracker.RegisterRemotePose(robotId, TryGetRemotePose);
             }
         }
@@ -70,6 +74,7 @@ namespace ARRB.Networking
             if (_tracker != null)
             {
                 _tracker.Observed -= OnLocalObservation;
+                _tracker.LocalOdometry -= OnLocalOdometry;
                 _tracker.RegisterRemotePose(robotId, null);
             }
         }
@@ -126,8 +131,11 @@ namespace ARRB.Networking
                 VelX = s.ArenaVelocity.x, VelZ = s.ArenaVelocity.y,
                 ServerTime = NetClock.ServerNow,
                 SecondsSinceSeen = s.HasPose ? Mathf.Min(s.SecondsSinceSeen, 999f) : 999f,
+                PositionStd = s.HasPose ? Mathf.Min(s.PositionStd, 99f) : 99f,
                 HasPose = (byte)(s.HasPose ? 1 : 0),
                 Tracked = (byte)(s.IsTracked ? 1 : 0),
+                Mode = (byte)s.Mode,
+                HasOdometry = (byte)(s.HasOdometry ? 1 : 0),
             };
         }
 
@@ -144,6 +152,9 @@ namespace ARRB.Networking
             state.HasPose = true;
             state.SecondsSinceSeen = p.SecondsSinceSeen + Mathf.Max(0f, age);
             state.IsTracked = p.Tracked != 0 && age < 1f;
+            state.Mode = age < 1f ? (TrackingMode)p.Mode : TrackingMode.Lost;
+            state.PositionStd = p.PositionStd;
+            state.HasOdometry = p.HasOdometry != 0;
             state.ArenaVelocity = new Vector2(p.VelX, p.VelZ);
             state.ArenaPosition = new Vector2(p.X, p.Z) + state.ArenaVelocity * dt;
             state.ArenaYaw = p.Yaw;
@@ -158,6 +169,27 @@ namespace ARRB.Networking
             if (arena == null || !arena.IsCalibrated) return;   // our arena frame isn't aligned yet
             ObservationsSent++;
             SubmitObservationRpc(o.ArenaPosition, o.ArenaYaw, NetClock.TrackingToServer(o.CaptureTime), o.SizeError);
+        }
+
+        // ------------------------------------------------------------ odometry (owner client -> host)
+        // Cumulative values, so dropped unreliable packets lose nothing; the host differences them.
+        void OnLocalOdometry(int id, OdometrySample s)
+        {
+            if (!IsSpawned || IsServer || id != robotId) return;
+            OdometrySent++;
+            SubmitOdometryRpc(NetClock.TrackingToServer(s.Time), s.Distance, s.YawDegrees, s.HasImu, s.Epoch);
+        }
+
+        [Rpc(SendTo.Server, Delivery = RpcDelivery.Unreliable)]
+        void SubmitOdometryRpc(double serverTime, double distance, double yawDegrees, bool hasImu, int epoch)
+        {
+            if (_tracker == null) return;
+            OdometryReceived++;
+            _tracker.IngestRemoteOdometry(robotId, new OdometrySample
+            {
+                Time = NetClock.ServerToTracking(serverTime), Distance = distance, YawDegrees = yawDegrees,
+                HasImu = hasImu, Epoch = epoch,
+            });
         }
 
         [Rpc(SendTo.Server, Delivery = RpcDelivery.Unreliable)]

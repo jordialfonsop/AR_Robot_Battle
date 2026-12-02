@@ -4,8 +4,9 @@ namespace ARRB.Tracking
 {
     /// <summary>
     /// Virtual outline drawn on the floor around a tracked robot: footprint ring + heading arrow in the robot's
-    /// colour. Turns grey when tracking is stale and hides when the robot was never seen.
-    /// Lives under the <see cref="ArenaFrame"/> and is positioned in arena coordinates.
+    /// colour. Solid while a camera sees the robot, translucent while it's carried by odometry alone
+    /// (occluded), grey when lost, hidden when never seen. Lives under the <see cref="ArenaFrame"/> and is
+    /// positioned in arena coordinates.
     /// </summary>
     public sealed class RobotHologram : MonoBehaviour
     {
@@ -40,7 +41,13 @@ namespace ARRB.Tracking
             transform.localPosition = new Vector3(s.ArenaPosition.x, 0, s.ArenaPosition.y);
             transform.localRotation = Quaternion.Euler(0, s.ArenaYaw, 0);
 
-            var c = s.IsTracked ? _color : new Color(0.6f, 0.6f, 0.6f, 0.5f);
+            Color c;
+            switch (s.Mode)
+            {
+                case TrackingMode.Camera: c = _color; break;
+                case TrackingMode.DeadReckoning: c = new Color(_color.r, _color.g, _color.b, 0.5f); break;
+                default: c = s.IsTracked ? _color : new Color(0.6f, 0.6f, 0.6f, 0.5f); break;
+            }
             LineShapes.SetColor(_ring, c);
             LineShapes.SetColor(_arrow, c);
         }

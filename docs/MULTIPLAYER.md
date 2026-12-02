@@ -71,8 +71,16 @@ The debug panel's *Alignment* line shows `SharedAnchor`, `Marker` or `None`, plu
 - Each headset runs its own `PassthroughTagTracker` + `RobotTracker`.
 - **Clients** send every accepted robot sighting to the host (`SubmitObservationRpc`, unreliable,
   in arena coordinates, timestamped in Netcode server time).
-- The **host** fuses its own and the clients' sightings in one filter per robot. It publishes the
-  result at 20 Hz in `NetworkedRobot.Pose`.
+- **Odometry:** the player driving a robot also forwards that robot's odometry to the host
+  (`SubmitOdometryRpc`).
+  - It's sent as *cumulative* distance and heading, so a dropped unreliable packet loses nothing:
+    the host differences consecutive samples.
+  - An epoch number changes when the totals restart (robot reboot, a new owner), so the host
+    re-baselines instead of seeing a jump.
+- The **host** runs one fusion filter per robot ([TRACKING.md](TRACKING.md#sensor-fusion-f4)),
+  combining every headset's camera fixes with the robot's odometry. It publishes the result at
+  20 Hz in `NetworkedRobot.Pose`, including the tracking mode (camera / odometry / lost) and the
+  uncertainty.
 - **Hologram source:** a headset uses its own sighting when it currently sees the robot, so the
   overlay stays glued to it with no network lag. Otherwise it uses the host's pose, predicted
   forward to now. `TrackedRobotState.FromRemote` says which one is in use.
@@ -119,13 +127,16 @@ The debug panel's *Alignment* line shows `SharedAnchor`, `Marker` or `None`, plu
   python tools/net_smoke.py Builds/NetSmoke/NetSmoke.exe
   ```
 
-  It checks all of the following:
+  It runs one host and two clients, one after the other: client A joins and leaves, then client B
+  joins as a replacement. Steps are driven by events, not fixed delays. It checks all of the
+  following:
   - session join
   - each player owning a different robot (granted by the host)
   - both sides agreeing on ownership
   - replicated pose accuracy
-  - client observations reaching the host's tracker
-  - robots being freed when a player leaves
+  - client sightings and robot odometry reaching the host and being fused
+  - a leaving player's robot being freed and re-granted to the next player
+  - robots being freed again when the last client leaves
 
   Re-open the project with the Android target afterwards.
 
@@ -140,10 +151,10 @@ The debug panel's *Alignment* line shows `SharedAnchor`, `Marker` or `None`, plu
   - host fusion of remote observations
   - client fallback to remote poses
   - the `Observed` event
-- **Two-process smoke test (Windows, loopback):** all 11 checks pass.
-  - The replicated pose of a robot moving at 0.3 m/s is accurate to 4 mm on average and 22 mm
-    at worst.
-  - Over 1500 client observations reach the host in 20 s.
+- **Smoke test (Windows, loopback; host + two clients in turn):** all 13 checks pass.
+  - The replicated pose of a robot moving at 0.31 m/s is accurate to 3–7 mm on average.
+  - The host receives about 3000 client sightings and about 600 odometry samples, and fuses robot 2
+    in *camera* mode with odometry.
 - **Not yet verified on headsets:**
   - Meta anchor sharing and localization
   - session discovery on a real Wi‑Fi network
@@ -154,4 +165,5 @@ The debug panel's *Alignment* line shows `SharedAnchor`, `Marker` or `None`, plu
 - The host as the robots' `Control` authority at the firmware level (enable / speed cap sent from
   the host rather than relayed through the owner). It needs a firmware protocol change and is
   planned with the game milestones.
-- Odometry fusion and reconnect handling (F4).
+- Fusing odometry on the clients' own display (clients show their own camera sightings, or the
+  host's fused pose).

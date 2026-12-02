@@ -97,9 +97,9 @@ Sent to the address (IP:port) the owner's most recent packet came from. Nothing 
 | 6 | u32 | `ownerToken` |
 | 10 | u16 | `lastDriveSeq` |
 | 12 | u32 | `robotMillis` |
-| 16 | i32 | `encLeft` — cumulative ticks |
+| 16 | i32 | `encLeft` — cumulative ticks, forward positive (wraps at int32) |
 | 20 | i32 | `encRight` |
-| 24 | i16 | `yawCentiDeg` — IMU yaw ×100 (0 if no IMU) |
+| 24 | i16 | `yawCentiDeg` — gyro-integrated heading since boot ×100, **counter-clockwise positive** seen from above, wrapped to (−180°, 180°]. Only changes are meaningful. 0 if no IMU (`IMU_VALID` clear). |
 | 26 | u16 | `batteryMv` (0 if not measured) |
 | 28 | u8 | `state` bits — see below |
 | 29 | u8 | `speedCapPct` |

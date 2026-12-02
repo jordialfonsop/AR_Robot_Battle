@@ -67,6 +67,9 @@ namespace ARRB.Robots
         public event Action<RobotLinkState> StateChanged;  // raised on the network thread
 
         readonly object _telemetryLock = new object();
+        readonly System.Collections.Concurrent.ConcurrentQueue<(RobotTelemetry telemetry, double receivedAt)> _telemetryQueue =
+            new System.Collections.Concurrent.ConcurrentQueue<(RobotTelemetry, double)>();
+        const int MaxQueuedTelemetry = 256;
         RobotTelemetry _telemetry;
         double _telemetryTime = -1;
         int _telemetryCount;
@@ -102,6 +105,17 @@ namespace ARRB.Robots
         {
             _running = true;
             _thread.Start();
+        }
+
+        /// <summary>
+        /// Moves every telemetry packet received since the last call into <paramref name="into"/>, in arrival order,
+        /// with its receive time on <see cref="ARRB.Tracking.TrackingClock"/>. Used for odometry (every sample counts).
+        /// </summary>
+        public int DrainTelemetry(System.Collections.Generic.List<(RobotTelemetry telemetry, double receivedAt)> into)
+        {
+            int n = 0;
+            while (_telemetryQueue.TryDequeue(out var item)) { into.Add(item); n++; }
+            return n;
         }
 
         public bool TryGetTelemetry(out RobotTelemetry telemetry, out double ageSeconds)
@@ -233,6 +247,11 @@ namespace ARRB.Robots
                         _telemetry = t;
                         _telemetryTime = _clock.Elapsed.TotalSeconds;
                         _telemetryCount++;
+                    }
+                    if (t.OwnerToken == Token)
+                    {
+                        _telemetryQueue.Enqueue((t, ARRB.Tracking.TrackingClock.Now));
+                        while (_telemetryQueue.Count > MaxQueuedTelemetry) _telemetryQueue.TryDequeue(out _);
                     }
                     LastSeenOwner = t.OwnerToken;
                     if (t.OwnerToken != Token)

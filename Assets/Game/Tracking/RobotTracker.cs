@@ -21,6 +21,8 @@ namespace ARRB.Tracking
         public float YawOffsetDegrees;
         [Tooltip("Robot footprint radius for visuals and (later) collision with virtual objects.")]
         public float FootprintRadius = 0.08f;
+        [Tooltip("Wheel odometry: encoder ticks per metre, wheel base (m), and whether to trust the IMU for heading.")]
+        public OdometryConfig Odometry = OdometryConfig.Default;
     }
 
     /// <summary>Snapshot of one robot's tracked pose, predicted to the time it was queried.</summary>
@@ -28,7 +30,12 @@ namespace ARRB.Tracking
     {
         public int RobotId;
         public bool HasPose;          // seen at least once since the last arena calibration
-        public bool IsTracked;        // seen recently enough to trust
+        public bool IsTracked;        // Camera or DeadReckoning: trustworthy right now
+        public TrackingMode Mode;
+        public float PositionStd;     // metres, 1 sigma
+        public float YawStdDeg;
+        public bool HasOdometry;      // odometry is arriving for this robot
+        public int OdometrySamples;
         public Vector2 ArenaPosition; // metres, arena frame (x right, y = arena +Z)
         public float ArenaYaw;        // degrees, 0 = arena +Z
         public Vector2 ArenaVelocity;
@@ -67,7 +74,8 @@ namespace ARRB.Tracking
         [SerializeField, Range(0.05f, 1f)] float maxSizeError = 0.3f;
         [Tooltip("Reject sightings whose corner quad is far from square (longest / shortest edge).")]
         [SerializeField, Range(1.05f, 3f)] float maxSquareness = 1.6f;
-        [SerializeField] float lostAfterSeconds = 0.5f;
+        [Tooltip("How long odometry alone may carry a robot that no camera sees.")]
+        [SerializeField] float maxDeadReckonSeconds = 6f;
 
         [Header("Holograms")]
         [SerializeField] bool showHolograms = true;
@@ -85,6 +93,8 @@ namespace ARRB.Tracking
 
         /// <summary>Raised for every accepted robot sighting from this headset's camera (before filtering).</summary>
         public event System.Action<RobotObservation> Observed;
+        /// <summary>Raised for odometry from a robot this device is connected to (multiplayer forwards it to the host).</summary>
+        public event System.Action<int, OdometrySample> LocalOdometry;
 
         /// <summary>Arena-marker check while not calibrating: marker position/yaw in the current arena frame (~0 when aligned).</summary>
         public Vector2 ArenaMarkerOffset { get; private set; }
@@ -94,10 +104,11 @@ namespace ARRB.Tracking
         sealed class RobotState
         {
             public RobotTagBinding Binding;
-            public readonly PoseFilter2D Filter = new PoseFilter2D();
-            public double LastSeen = double.NegativeInfinity;
+            public readonly RobotFusionFilter Filter = new RobotFusionFilter();
+            public readonly OdometryDifferencer Odometry = new OdometryDifferencer();
             public float LastSizeError;
             public int Sightings;
+            public int OdometrySamples;
             public RobotHologram Hologram;
         }
 
@@ -123,6 +134,7 @@ namespace ARRB.Tracking
             foreach (var b in robots)
             {
                 var st = new RobotState { Binding = b };
+                st.Filter.MaxDeadReckonSeconds = maxDeadReckonSeconds;
                 _byTag[b.TagId] = st;
                 _byRobot[b.RobotId] = st;
             }
@@ -146,6 +158,7 @@ namespace ARRB.Tracking
             foreach (var st in _byRobot.Values)
             {
                 st.Filter.Reset();
+                st.Odometry.Reset();
                 st.Sightings = 0;
             }
         }
@@ -230,13 +243,45 @@ namespace ARRB.Tracking
 
         void ApplyMeasurement(RobotState st, in RobotObservation o)
         {
-            if (st.Filter.Update(o.ArenaPosition, o.ArenaYaw, o.CaptureTime))
+            // Sightings whose size doesn't quite match are probably less precise: widen their noise.
+            float posStd = 0.008f + 0.04f * o.SizeError;
+            if (st.Filter.AddFix(o.CaptureTime, o.ArenaPosition, o.ArenaYaw, posStd))
             {
-                if (o.CaptureTime > st.LastSeen) st.LastSeen = o.CaptureTime;
                 st.LastSizeError = o.SizeError;
                 st.Sightings++;
             }
             else RejectedSightings++;
+        }
+
+        // ------------------------------------------------------------ odometry
+        /// <summary>Odometry from a robot this device talks to directly (its <c>RobotLink</c> telemetry).</summary>
+        public void IngestLocalOdometry(int robotId, in OdometrySample sample)
+        {
+            IngestOdometry(robotId, sample);
+            LocalOdometry?.Invoke(robotId, sample);
+        }
+
+        /// <summary>Odometry forwarded by another headset (multiplayer host). Time is on this device's clock.</summary>
+        public void IngestRemoteOdometry(int robotId, in OdometrySample sample) => IngestOdometry(robotId, sample);
+
+        void IngestOdometry(int robotId, in OdometrySample sample)
+        {
+            if (arena == null) return;
+            EnsureInitialized();
+            SyncArenaVersion();
+            if (!_byRobot.TryGetValue(robotId, out var st)) return;
+            if (!st.Odometry.TryAdd(sample, out var d)) return;
+            st.OdometrySamples++;
+            st.Filter.AddOdometry(d.Time, d.Distance, d.YawDegrees, d.HasImu);
+        }
+
+        public bool TryGetOdometryConfig(int robotId, out OdometryConfig config)
+        {
+            EnsureInitialized();
+            config = default;
+            if (!_byRobot.TryGetValue(robotId, out var st)) return false;
+            config = st.Binding.Odometry;
+            return true;
         }
 
         /// <summary>
@@ -264,9 +309,12 @@ namespace ARRB.Tracking
             state.RobotId = robotId;
             state.HasPose = st.Filter.Initialized;
             state.Sightings = st.Sightings;
+            state.OdometrySamples = st.OdometrySamples;
             state.LastSizeError = st.LastSizeError;
-            state.SecondsSinceSeen = st.Filter.Initialized ? (float)(now - st.LastSeen) : float.PositiveInfinity;
-            state.IsTracked = state.HasPose && state.SecondsSinceSeen <= lostAfterSeconds;
+            state.HasOdometry = now - st.Filter.LastOdometryTime <= 0.5;
+            state.Mode = st.Filter.GetMode(now);
+            state.SecondsSinceSeen = st.Filter.Initialized ? (float)(now - st.Filter.LastFixTime) : float.PositiveInfinity;
+            state.IsTracked = state.Mode == TrackingMode.Camera || state.Mode == TrackingMode.DeadReckoning;
 
             if (!state.IsTracked && includeRemote && _remote.TryGetValue(robotId, out var provider) &&
                 provider(out var remote) && remote.HasPose && (remote.IsTracked || !state.HasPose))
@@ -280,10 +328,12 @@ namespace ARRB.Tracking
             }
 
             if (!state.HasPose) return true;
-            st.Filter.Predict(now, out var pos, out var yaw);
+            st.Filter.TryGetPose(now, out var pos, out var yaw, out var vel, out var posStd, out var yawStd);
             state.ArenaPosition = pos;
             state.ArenaYaw = yaw;
-            state.ArenaVelocity = st.Filter.Velocity;
+            state.ArenaVelocity = vel;
+            state.PositionStd = posStd;
+            state.YawStdDeg = yawStd;
             state.WorldPosition = arena.ArenaToWorld(pos);
             state.WorldYaw = arena.ArenaYawToWorld(yaw);
             return true;

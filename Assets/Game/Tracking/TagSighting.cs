@@ -30,10 +30,15 @@ namespace ARRB.Tracking
         event Action<IReadOnlyList<TagSighting>> SightingsReady;
     }
 
-    /// <summary>Single monotonic clock for all tracking timestamps.</summary>
+    /// <summary>
+    /// Single monotonic clock for all tracking timestamps (seconds). Thread-safe: robot telemetry is stamped on
+    /// the network thread with the same clock as camera frames on the main thread.
+    /// </summary>
     public static class TrackingClock
     {
-        public static double Now => Time.realtimeSinceStartupAsDouble;
+        static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+
+        public static double Now => Clock.Elapsed.TotalSeconds;
 
         /// <summary>Converts a UTC capture timestamp (e.g. PassthroughCameraAccess.Timestamp) to <see cref="Now"/>'s time base.</summary>
         public static double FromUtc(DateTime utc) => Now - (DateTime.UtcNow - utc).TotalSeconds;

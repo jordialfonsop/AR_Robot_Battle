@@ -1,6 +1,7 @@
-# Robot tracking (milestone F2)
+# Robot tracking (milestones F2 + F4)
 
-How the Quest app finds the physical robots and the arena, and how to tune it.
+How the Quest app finds the physical robots and the arena, fuses camera sightings with the robots'
+own odometry, and how to tune it.
 
 ## Pipeline
 
@@ -18,10 +19,15 @@ corner pixels → world rays (PassthroughCameraAccess.ViewportPointToRay with th
 intersect the 4 rays with the tag's horizontal plane             TagGeometry.SolveOnHorizontalPlane
    │  tag 0 → arena calibration          tags 1, 2 → robots
    ▼                                      ▼
-ArenaFrame (origin, yaw, floor height)   tag → robot centre/heading → arena frame → PoseFilter2D
-                                          ▼
+ArenaFrame (origin, yaw, floor height)   tag → robot centre/heading → arena frame ─┐ camera fix
+                                                                                    ▼
+robot telemetry (encoders, IMU yaw) → RobotOdometryIntegrator → odometry ──► RobotFusionFilter (EKF)
+   (RobotLink, RobotOdometryFeeder)                                                 ▼
                                    RobotTracker.TryGetRobot(id) → TrackedRobotState  →  RobotHologram
 ```
+
+In multiplayer, every headset sends its camera fixes and the odometry of the robot it drives to the
+host, which runs the fusion for all robots ([MULTIPLAYER.md](MULTIPLAYER.md)).
 
 ### Why ray–plane instead of full 6-DoF tag pose
 
@@ -89,8 +95,60 @@ the arena is re-anchored, for example with a shared spatial anchor in F3, nothin
 3. To **recalibrate**, click the **right thumbstick** (or press **C** in the Editor).
 
 Tag outlines in the HUD view are **green** when a sighting is accepted and **orange** when it is
-rejected by the quality gates (size/squareness). A hologram turns **grey** when its robot hasn't
-been seen for 0.5 s.
+rejected by the quality gates (size/squareness).
+
+Hologram appearance:
+
+| Hologram | HUD state | Meaning |
+|---|---|---|
+| Solid | `camera` | Seen by a camera in the last 0.3 s. |
+| **Translucent** | `odometry` | No camera sees it, so the robot's own odometry is carrying it (occlusion). This lasts up to 6 s, or until the uncertainty passes 15 cm. |
+| **Grey** | `lost` | No fresh fix or odometry. |
+
+## Sensor fusion (F4)
+
+`RobotFusionFilter` is an extended Kalman filter on the robot's arena pose (x, z, yaw):
+
+- **Prediction comes from odometry.** The robot's telemetry gives wheel-encoder ticks and an
+  integrated gyro heading. `RobotOdometryIntegrator` turns them into distance driven and heading
+  change on this device's clock:
+  - It syncs the robot clock to this device using the least-delayed packet.
+  - It handles int32 encoder wrap, yaw wrap at ±180°, duplicate packets and robot reboots. A reboot
+    starts a new *epoch*, so receivers re-baseline instead of seeing a jump.
+  - Heading comes from the gyro when available (more reliable than encoders, which suffer wheel
+    slip), otherwise from the encoder difference.
+- **Correction comes from camera fixes, from any headset.** Fixes arrive 50–150 ms after capture,
+  and with two headsets not even in order. The filter keeps a 1.5 s log of events. A fix older than
+  the newest event rewinds to the start of the window and replays everything in capture order, so
+  each measurement is applied exactly when it was taken.
+- **Robustness:**
+  - Fixes are gated by Mahalanobis distance. Three consecutive outliers (e.g. a robot picked up and
+    moved by hand) re-initialise the filter on the new position.
+  - Robots without odometry still work: the filter then follows the camera with a fix-derived
+    velocity.
+
+Measured in the EditMode tests (simulated robot on a 0.4 m circle at 0.3 m/s, 3 % encoder scale
+error, gyro noise, fixes arriving 70 ms late):
+
+| Scenario | Position error |
+|---|---|
+| Odometry + camera fixes | 0.84 cm mean, 1.48 cm max |
+| Camera only | 1.30 cm mean |
+| After 2 s with no camera view | 3.0 cm with fusion, vs 51.6 cm camera-only |
+| Back in view | 1.2 cm again |
+
+### Odometry calibration
+
+Set these per robot on `RobotTracker → Robots → Odometry`:
+
+| Setting | Default | How to get it |
+|---|---|---|
+| Ticks Per Meter | 3370 (simulator) | Encoder counts per wheel revolution ÷ (π × wheel diameter). An N20 motor with a 7‑pulse encoder (counted on one edge) and 1:100 gearbox on 34 mm wheels gives 700 / (π × 0.034) ≈ 6550. Or: drive 1 m straight and divide the encoder count by 1. |
+| Wheel Base | 0.10 m | Distance between the wheel contact points. Only used when there's no IMU. |
+| Prefer IMU | on | Use the gyro for heading when the robot reports one. |
+
+A wrong *Ticks Per Meter* shows up as the hologram running ahead of or behind the robot during
+occlusion. The camera corrects it as soon as the robot is visible again.
 
 ## Tuning
 
@@ -100,7 +158,8 @@ been seen for 0.5 s.
 | Min Decision Margin / Max Hamming | same | Raise the margin or lower Hamming to cut false positives. |
 | Tag Height / Tag Size / Tag Offset | `RobotTracker → Robots` | Must match the physical robot. A wrong height shows up as a large *size err* on the HUD. |
 | Max Size Error / Max Squareness | `RobotTracker` | Quality gates. Loosen them if good sightings are rejected (orange outlines). |
-| Lost After Seconds | `RobotTracker` | When a robot counts as lost. |
+| Max Dead Reckon Seconds | `RobotTracker` | How long odometry alone may carry an unseen robot (default 6 s). |
+| Odometry | `RobotTracker → Robots` | Ticks per metre, wheel base, IMU. See [Odometry calibration](#odometry-calibration). |
 | Samples Needed / Max Position / Yaw Spread | `ArenaFrame` | Calibration strictness. |
 | Assumed Floor Y / Max Floor Correction | `ArenaFrame` | Starting floor height and how far calibration may correct it. |
 
@@ -109,8 +168,10 @@ been seen for 0.5 s.
 - EditMode tests (run them in the Test Runner) cover:
   - the ray–plane math
   - the floor-height estimate
-  - the filter
   - arena calibration
+  - the fusion filter: odometry + delayed fixes, occlusion, out-of-order fixes from two headsets,
+    hand-moved robots, camera-only robots
+  - odometry conversion: reboots, encoder/yaw wrap, clock sync
   - the native detector's corner order
   - **end-to-end:** tags rendered into a synthetic 1280×960 camera image 1.6–1.9 m away are
     detected, and their poses are recovered within 5 mm and 2°.
@@ -118,10 +179,6 @@ been seen for 0.5 s.
   - real detection range and frame rate on the Quest 3 CPU
   - camera readback orientation (`flipVertically`)
   - latency
+  - real robot odometry: encoder scale, gyro sign and bias
 
   Check these first using the debug HUD.
-
-## Next (F4)
-
-The current filter only uses camera sightings. F4 fuses wheel odometry and IMU yaw from robot
-telemetry, plus sightings from both headsets, so tracking survives occlusion.

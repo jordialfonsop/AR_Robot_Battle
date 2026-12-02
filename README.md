@@ -5,9 +5,10 @@ wearing a Quest 3, and drive a real **ESP32/Arduino robot** with their Touch con
 passthrough they see the same virtual game layered on the physical arena. In the planned game,
 coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 
-> **Status: technical foundation.** The work so far covers connecting to the robots, driving them
-> from the Quest, tracking them with the passthrough camera, and colocated two-headset multiplayer.
-> Sensor fusion and the game itself come next. See the [milestones](#project-status).
+> **Status: technical foundation, code complete (F0–F4).** It covers connecting to the robots,
+> driving them from the Quest, tracking them with the passthrough camera, fusing that with the
+> robots' own odometry, and colocated two-headset multiplayer. None of it has run on real headsets
+> or robots yet. The game itself comes next. See the [milestones](#project-status).
 
 ---
 
@@ -71,7 +72,11 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
   The app reads the Quest 3 passthrough camera, detects the tags with the native AprilTag library
   on a worker thread, and intersects each tag's corner rays with the plane it sits on. That gives
   every robot a position and heading in **arena coordinates**, and a coloured hologram ring follows
-  each physical robot. Details: [docs/TRACKING.md](docs/TRACKING.md).
+  each physical robot.
+- **Sensor fusion:** each robot reports its wheel encoders and gyro heading. A Kalman filter
+  combines that odometry with the camera fixes, which arrive late and from several headsets. The
+  robots stay tracked while no camera sees them (the hologram turns translucent) and are
+  re-acquired when they're picked up and moved. Details: [docs/TRACKING.md](docs/TRACKING.md).
 - **Multiplayer:**
   - **Joining:** the first headset to start hosts a Netcode for GameObjects session; the others
     find it on the LAN and join automatically.
@@ -79,8 +84,8 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
     anchor**, so every headset uses the same physical frame. If anchor sharing fails, each headset
     calibrates from the marker itself.
   - **Robot ownership:** the host decides who drives which robot.
-  - **Poses:** clients send their tag sightings to the host, which fuses them and replicates every
-    robot's pose to everyone.
+  - **Poses:** clients send their tag sightings and their robot's odometry to the host, which fuses
+    them and replicates every robot's pose to everyone.
   - Details: [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
 The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
@@ -93,7 +98,7 @@ The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 | F1 | Drive from Quest: discovery, claim, controller driving, haptics, status label | Code done, Unity tests pass against the simulator. **Not yet run on a Quest.** |
 | F2 | Tracking: passthrough camera → AprilTag → robot pose in arena space | Code done; tests pass, including end-to-end detection on synthetic camera images. **Not yet run on a Quest.** |
 | F3 | Colocation & netcode: two headsets, shared anchor, NGO host/client | Code done; unit tests and a two-process host/client smoke test pass. **Not yet run on two headsets** (anchor sharing untested). |
-| F4 | Fusion & robustness: odometry + both headsets' observations, reconnects | Not started |
+| F4 | Fusion & robustness: odometry + both headsets' observations, reconnects | Code done; fusion tests and a host + 2-client reconnect smoke test pass. **Not yet run with real robots** (odometry calibration, IMU). |
 | G1–G3 | The coin game (spawning, scoring, 2‑min timer, polish) | Deferred |
 
 ## Repository layout
@@ -103,7 +108,8 @@ AR_Robot_Battle/                 repo root = Unity project
 ├─ Assets/Game/
 │  ├─ Robots/                    RobotProtocol, RobotDiscovery, RobotLink, RobotDriver, RobotStatusHud
 │  ├─ Tracking/                  PassthroughTagTracker, AprilTagDetector, TagGeometry, ArenaFrame,
-│  │                             RobotTracker, PoseFilter2D, RobotHologram, TrackingDebugHud
+│  │                             RobotTracker, RobotFusionFilter, RobotOdometry(Feeder),
+│  │                             RobotHologram, TrackingDebugHud
 │  ├─ Networking/                ArenaSession, SessionDiscovery, NetworkedRobot, NetSessionState,
 │  │                             ArenaAnchorSync
 │  ├─ Editor/                    project setup, "Add Robot Driver" / "Add Tracking" / "Add Multiplayer"
@@ -117,7 +123,7 @@ AR_Robot_Battle/                 repo root = Unity project
 │  ├─ arrb/                      Python protocol, robot simulator, client
 │  ├─ robot_sim.py               run 1–2 simulated robots on the PC
 │  ├─ drive_test.py              drive a robot from the PC keyboard
-│  ├─ net_smoke.py               two-process multiplayer smoke test (host + client + 2 sim robots)
+│  ├─ net_smoke.py               multiplayer smoke test (host + 2 clients in turn + 2 sim robots)
 │  └─ tests/                     Python tests
 └─ docs/                         plan, protocol, tracking, multiplayer, Unity setup notes
    └─ tags/                      printable AprilTags (SVG, A4)
@@ -429,8 +435,13 @@ camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
    - a `Tracking` object (tag detector + robot tracker)
    - a debug text panel on the right controller
 
-   On **Tracking → RobotTracker → Robots**, set **Tag Height** for each robot to the height you
-   measured.
+   On **Tracking → RobotTracker → Robots**, for each robot:
+   - set **Tag Height** to the height you measured;
+   - set **Odometry → Ticks Per Meter** to your encoder's counts per metre of travel. See
+     [Odometry calibration](docs/TRACKING.md#odometry-calibration).
+
+   `Tracking` also gets a `RobotOdometryFeeder`, which passes your robot's encoder and gyro
+   telemetry to the tracker. Older scenes: run the menu item again to add it.
 5. **Build and run** (or press Play over Quest Link; the camera API works over Link too). Allow
    the camera permission when the headset asks.
 6. **Calibrate the arena:**
@@ -443,6 +454,9 @@ camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
    - The debug panel shows each robot's arena position, heading, speed and *size err*. A large size
      error usually means the tag height is wrong.
    - Green outlines on the tags are accepted sightings; orange outlines are rejected ones.
+   - Hide the robot from the camera, e.g. with your hand: its hologram turns **translucent** but
+     keeps following it on odometry, for up to 6 s. The panel shows `odometry`. When the robot is
+     visible again it goes back to solid (`camera`).
 
 ### 13. Play with two headsets
 
@@ -537,13 +551,14 @@ host + client with two simulated robots.
    python tools/net_smoke.py Builds/NetSmoke/NetSmoke.exe
    ```
 
-It checks:
+It runs one host and two clients, one after the other: client A joins and leaves, then client B
+joins. It checks:
 - session join
 - each player owning a different robot
 - both sides agreeing on ownership
 - replicated pose accuracy
-- client observations reaching the host
-- robots being freed when a player leaves
+- client sightings **and robot odometry** reaching the host and being fused
+- a leaving player's robot being freed and re-granted to the next player
 
 Close Unity first: the project can't be open twice. The build switches the project to Windows, so
 re-open it with Android afterwards.
@@ -574,6 +589,9 @@ cd firmware/robot; pio run
 | Arena never finishes calibrating | Hold your head still and keep the whole arena marker in view. The console says if the samples are too noisy. |
 | Robot hologram is offset from the robot, or its outline is orange | **Tag Height** / **Tag Size** on `RobotTracker` don't match the physical robot (check *size err* on the panel), or the tag isn't flat. |
 | Hologram points the wrong way | The tag's FRONT arrow must face the robot's front. Otherwise set **Yaw Offset Degrees**. |
+| Hologram drifts ahead of or behind the robot while it's hidden | **Ticks Per Meter** is wrong. See [Odometry calibration](docs/TRACKING.md#odometry-calibration). |
+| Hologram spins the wrong way while hidden | The IMU is mounted upside down: set `IMU_YAW_SIGN -1` in the firmware. Or turn off **Prefer IMU** to use the encoders. |
+| Panel shows `odo -` for your robot | No odometry: the robot has no encoders or IMU, or the `RobotOdometryFeeder` is missing (re-run **Add Tracking To Scene**). |
 | Both headsets host (two separate sessions) | They didn't see each other's beacon (UDP 4212). Check they're on the same Wi‑Fi and the router has no client isolation, then restart the second headset. In the Editor, press **J** to join. |
 | *Alignment: Marker* instead of *SharedAnchor* | Anchor sharing failed (see the *Alignment* status). Turn on **Enhanced Spatial Services** on both headsets, accept the spatial data prompt, make sure the headsets have internet access, and run **Fix All**. Marker alignment still works; look at the arena marker. |
 | *Waiting for the host to grant robot* forever | The other player owns it. Click the left stick to try another robot, or make sure the host is still running. |

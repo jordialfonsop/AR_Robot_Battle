@@ -70,9 +70,16 @@ namespace ARRB.Tracking
                 {
                     robotTracker.TryGetRobot(b.RobotId, out var r);
                     if (!r.HasPose) { _sb.Append($"<b>{b.Name}</b> (tag {b.TagId}) not seen\n"); continue; }
-                    string state = r.IsTracked ? "<color=#44FF44>tracked</color>" : $"<color=#AAAAAA>lost {r.SecondsSinceSeen:F1}s</color>";
+                    string state = r.Mode switch
+                    {
+                        TrackingMode.Camera => "<color=#44FF44>camera</color>",
+                        TrackingMode.DeadReckoning => $"<color=#88CCFF>odometry {r.SecondsSinceSeen:F1}s</color>",
+                        _ => $"<color=#AAAAAA>lost {r.SecondsSinceSeen:F1}s</color>",
+                    };
+                    if (r.FromRemote) state += " (host)";
                     _sb.Append($"<b>{b.Name}</b> {state} x {r.ArenaPosition.x:+0.000;-0.000} z {r.ArenaPosition.y:+0.000;-0.000} " +
-                               $"yaw {r.ArenaYaw:+0;-0}°  v {r.ArenaVelocity.magnitude:F2} m/s  size err {r.LastSizeError * 100f:F0}%\n");
+                               $"yaw {r.ArenaYaw:+0;-0}°  ±{r.PositionStd * 100f:F1} cm  v {r.ArenaVelocity.magnitude:F2} m/s" +
+                               $"  odo {(r.HasOdometry ? r.OdometrySamples.ToString() : "-")}  size err {r.LastSizeError * 100f:F0}%\n");
                 }
                 _sb.Append($"rejected sightings: {robotTracker.RejectedSightings}");
                 if (robotTracker.RemoteObservations > 0) _sb.Append($"  from other headsets: {robotTracker.RemoteObservations}");
@@ -100,7 +107,8 @@ namespace ARRB.Tracking
                 string who = owner == ARRB.Networking.RobotOwnership.None ? "free"
                     : owner == r.NetworkManager.LocalClientId ? "you" : $"player {owner}";
                 _sb.Append($"  robot {r.RobotId}: {who}{(r.MotorsAllowed.Value ? "" : " (frozen)")}" +
-                           $"  obs sent {r.ObservationsSent} / recv {r.ObservationsReceived}\n");
+                           $"  obs sent {r.ObservationsSent} / recv {r.ObservationsReceived}" +
+                           $"  odo sent {r.OdometrySent} / recv {r.OdometryReceived}\n");
             }
         }
 

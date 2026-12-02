@@ -72,45 +72,6 @@ namespace ARRB.Tests
         }
     }
 
-    public class PoseFilterTests
-    {
-        [Test]
-        public void TracksConstantVelocityAndPredicts()
-        {
-            var f = new PoseFilter2D();
-            var v = new Vector2(0.3f, -0.1f);
-            for (int i = 0; i <= 60; i++)
-            {
-                double t = i / 30.0;
-                f.Update(v * (float)t, 10f + 20f * (float)t, t);
-            }
-            Assert.Less((f.Velocity - v).magnitude, 0.02f);
-            f.Predict(2.1, out var p, out var yaw);
-            Assert.Less((p - v * 2.1f).magnitude, 0.01f);
-            Assert.AreEqual(10f + 20f * 2.1f, yaw, 1.5f);
-        }
-
-        [Test]
-        public void IgnoresSingleOutlierButResetsOnPersistentJump()
-        {
-            var f = new PoseFilter2D();
-            for (int i = 0; i < 10; i++) f.Update(Vector2.zero, 0, i / 30.0);
-            Assert.IsFalse(f.Update(new Vector2(1f, 0), 0, 10 / 30.0));
-            Assert.Less(f.Position.magnitude, 0.01f);
-            f.Update(new Vector2(1f, 0), 0, 11 / 30.0);
-            f.Update(new Vector2(1f, 0), 0, 12 / 30.0);   // third in a row -> re-initialise (robot was moved by hand)
-            Assert.Less((f.Position - new Vector2(1f, 0)).magnitude, 0.01f);
-        }
-
-        [Test]
-        public void YawWrapsAcross180()
-        {
-            var f = new PoseFilter2D();
-            for (int i = 0; i < 30; i++) f.Update(Vector2.zero, TagGeometry.WrapDegrees(170f + i * 2f), i / 30.0);
-            Assert.AreEqual(TagGeometry.WrapDegrees(170f + 29 * 2f), f.YawDegrees, 2f);
-        }
-    }
-
     public class ArenaCalibratorTests
     {
         [Test]

@@ -334,7 +334,7 @@ Each milestone ends with something you can demo; don't start the next until the 
 | **F1** | **Drive from Quest** | Quest app discovers robots, claims one, drives it with the Touch controllers at 50 Hz with haptics; works against the simulator in the Editor and a real robot on device. | In progress |
 | **F2** | **Tracking (single headset)** | Passthrough Camera API → AprilTag detection → robot pose in arena space. Hologram outline stays on the physical robot while driving; < 3 cm error; ≥ 15 Hz. Calibration/debug scene. See [TRACKING.md](TRACKING.md). | Code done, synthetic tests pass; needs on-device check |
 | **F3** | **Colocation & netcode** | Two headsets: colocation discovery, shared spatial anchor at the arena marker, NGO host/client. Robot ownership arbitrated by host; both headsets see both robots' poses in the same physical place. See [MULTIPLAYER.md](MULTIPLAYER.md). | Code done; unit + two-process smoke tests pass; needs two-headset check |
-| **F4** | **Fusion & robustness** | Host fuses odometry (encoders + IMU) with marker observations from both headsets; tracking survives occlusion; disconnect/reconnect handling for headsets and robots. | Not started |
+| **F4** | **Fusion & robustness** | Host fuses odometry (encoders + IMU) with marker observations from both headsets; tracking survives occlusion; disconnect/reconnect handling for headsets and robots. | Code done; fusion + reconnect tests pass; needs real robots |
 
 ### 7.2 Game (deferred)
 

@@ -10,6 +10,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <math.h>
+#include <Wire.h>
 #include "soc/gpio_reg.h"
 
 #include "config.h"
@@ -70,6 +71,90 @@ void IRAM_ATTR isrEncL() {
 void IRAM_ATTR isrEncR() {
   bool b = fastRead(gpioEncRB);
   encR += (b ^ INVERT_ENC_R) ? -1 : 1;
+}
+
+// ---------------------------------------------------------------- IMU (gyro yaw)
+// Integrates the gyro Z rate into a heading, counter-clockwise positive seen from above (docs/PROTOCOL.md).
+// Only the change in yaw is used by the app, so absolute drift doesn't matter much; the bias is calibrated
+// at boot and slowly re-estimated whenever the motors are stopped.
+static bool imuOk = false;
+static float yawDeg = 0.f;
+static float gyroBiasDps = 0.f;
+static uint32_t lastImuUs = 0;
+static constexpr float GYRO_LSB_PER_DPS = 65.5f;   // +-500 dps full scale
+
+static bool imuWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(IMU_I2C_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
+
+static bool imuReadGyroZ(int16_t& raw) {
+  Wire.beginTransmission(IMU_I2C_ADDR);
+  Wire.write(0x47);                                 // GYRO_ZOUT_H
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((int)IMU_I2C_ADDR, 2) != 2) return false;
+  raw = (int16_t)((Wire.read() << 8) | Wire.read());
+  return true;
+}
+
+static void imuInit() {
+#if IMU_ENABLED
+  Wire.begin();
+  Wire.setClock(400000);
+  Wire.beginTransmission(IMU_I2C_ADDR);
+  Wire.write(0x75);                                 // WHO_AM_I
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom((int)IMU_I2C_ADDR, 1) != 1) {
+    Serial.println("IMU: not found (odometry will use encoders only)");
+    return;
+  }
+  uint8_t who = Wire.read();
+  if (who != 0x68 && who != 0x70 && who != 0x71 && who != 0x73) {
+    Serial.printf("IMU: unexpected WHO_AM_I 0x%02X\n", who);
+    return;
+  }
+  imuWrite(0x6B, 0x00);                             // wake up, internal clock
+  delay(50);
+  imuWrite(0x1A, 0x03);                             // DLPF ~44 Hz
+  imuWrite(0x1B, 0x08);                             // gyro +-500 dps
+  delay(50);
+
+  // Bias: average while the robot stands still after power-on.
+  long sum = 0;
+  int n = 0;
+  for (int i = 0; i < 300; i++) {
+    int16_t raw;
+    if (imuReadGyroZ(raw)) { sum += raw; n++; }
+    delay(3);
+  }
+  if (n < 200) {
+    Serial.println("IMU: read errors during calibration; disabled");
+    return;
+  }
+  gyroBiasDps = (sum / (float)n) / GYRO_LSB_PER_DPS;
+  imuOk = true;
+  lastImuUs = micros();
+  Serial.printf("IMU: 0x%02X ok, gyro Z bias %.3f dps\n", who, gyroBiasDps);
+#endif
+}
+
+static void imuUpdate(bool motorsStopped) {
+  if (!imuOk) return;
+  uint32_t now = micros();
+  if (now - lastImuUs < IMU_PERIOD_US) return;
+  float dt = (now - lastImuUs) * 1e-6f;
+  lastImuUs = now;
+  int16_t raw;
+  if (!imuReadGyroZ(raw)) return;
+  float rate = raw / GYRO_LSB_PER_DPS - gyroBiasDps;
+  if (motorsStopped && fabsf(rate) < 1.0f) {
+    gyroBiasDps += 0.002f * rate;                   // slow bias tracking while standing still
+    rate = 0.f;
+  }
+  yawDeg += IMU_YAW_SIGN * rate * dt;
+  if (yawDeg > 180.f) yawDeg -= 360.f;
+  else if (yawDeg <= -180.f) yawDeg += 360.f;
 }
 
 // ---------------------------------------------------------------- motors
@@ -258,11 +343,12 @@ static void sendTelemetry(uint32_t now) {
   interrupts();
   wrU32(t + 16, (uint32_t)l);
   wrU32(t + 20, (uint32_t)r);
-  wrU16(t + 24, 0);  // yaw: no IMU yet (F4)
+  wrU16(t + 24, (uint16_t)(int16_t)lroundf(imuOk ? yawDeg * 100.f : 0.f));   // CCW positive, (-180, 180]
   wrU16(t + 26, readBatteryMv());
   bool fresh = driveFresh(now);
   uint8_t st = 0;
   if (hasEncoders) st |= ST_HAS_ENCODERS;
+  if (imuOk) st |= ST_IMU_VALID;
   if (enabled) { st |= ST_ENABLED; if (!fresh) st |= ST_FAILSAFE; }
   if (fresh) st |= ST_DRIVE_FRESH;
   t[28] = st;
@@ -304,6 +390,8 @@ void setup() {
     attachInterrupt(digitalPinToInterrupt(ENC_L_A), isrEncL, RISING);
     attachInterrupt(digitalPinToInterrupt(ENC_R_A), isrEncR, RISING);
   }
+
+  imuInit();               // before Wi-Fi: the robot must stand still for the gyro bias
 
   WiFi.persistent(false);  // no flash writes (keeps the IRAM encoder ISRs safe)
   WiFi.mode(WIFI_STA);
@@ -368,6 +456,8 @@ void loop() {
     }
     applyMotors();
   }
+
+  imuUpdate(outL == 0.f && outR == 0.f);
 
   if (connected && ownerToken != 0 && now - lastTelemetryMs >= TELEMETRY_PERIOD_MS) {
     lastTelemetryMs = now;
