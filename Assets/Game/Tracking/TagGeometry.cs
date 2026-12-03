@@ -4,7 +4,7 @@ namespace ARRB.Tracking
 {
     /// <summary>
     /// Pose of a horizontal tag recovered by intersecting the four corner rays with a horizontal plane.
-    /// Robots drive on the floor, so a 2D pose (position + yaw) on a known plane is all we need and is
+    /// Robots drive on a flat play surface, so a 2D pose (position + yaw) on a known plane is all we need and is
     /// far more stable than a full 6-DoF PnP solve from a small tag.
     /// </summary>
     public struct TagPlaneSolution
@@ -88,6 +88,96 @@ namespace ARRB.Tracking
                 Squareness = maxE / Mathf.Max(minE, 1e-6f),
                 C0 = p0, C1 = p1, C2 = p2, C3 = p3,
             };
+            return true;
+        }
+
+        static readonly Vector3[] TiltCorners = new Vector3[4];
+
+        /// <summary>
+        /// How far the tag's face is from horizontal (0 = lying flat, facing up or down), from its full 3D pose.
+        /// Coarse (a few degrees of noise for small tags) but enough to reject a marker held up or leaning.
+        /// Main thread only (shared buffer).
+        /// </summary>
+        public static bool TryGetTilt(Ray r0, Ray r1, Ray r2, Ray r3, float size, out float tiltDegrees)
+        {
+            tiltDegrees = 90f;
+            if (!TrySolveTagPose(r0, r1, r2, r3, size, TiltCorners)) return false;
+            Vector3 n = Vector3.Cross(TiltCorners[1] - TiltCorners[0], TiltCorners[3] - TiltCorners[0]);
+            if (n.sqrMagnitude < 1e-12f) return false;
+            tiltDegrees = Mathf.Acos(Mathf.Clamp01(Mathf.Abs(n.normalized.y))) * Mathf.Rad2Deg;
+            return true;
+        }
+
+        /// <summary>
+        /// Full 3D pose of a square tag of known size, from its four corner rays (any orientation: floor, wall,
+        /// screen). Planar homography from tag coordinates to normalised image coordinates, decomposed into
+        /// rotation + translation. Less precise than <see cref="SolveOnHorizontalPlane"/> for flat tags, but it puts
+        /// a debug outline on the tag wherever it is. Returns the four world-space corners (AprilTag order).
+        /// </summary>
+        public static bool TrySolveTagPose(Ray r0, Ray r1, Ray r2, Ray r3, float size, Vector3[] corners)
+        {
+            Vector3 c = r0.origin;
+            Vector3[] d = { r0.direction.normalized, r1.direction.normalized, r2.direction.normalized, r3.direction.normalized };
+            Vector3 z = (d[0] + d[1] + d[2] + d[3]).normalized;
+            Vector3 x = Vector3.Cross(Vector3.up, z);
+            if (x.sqrMagnitude < 1e-6f) x = Vector3.Cross(Vector3.forward, z);
+            x.Normalize();
+            Vector3 y = Vector3.Cross(z, x);
+
+            float h = size * 0.5f;
+            double[,] model = { { -h, -h }, { h, -h }, { h, h }, { -h, h } };   // BL, BR, TR, TL; tag x right, y up
+            var A = new double[8, 9];
+            for (int i = 0; i < 4; i++)
+            {
+                float dz = Vector3.Dot(d[i], z);
+                if (dz <= 1e-4f) return false;
+                double u = Vector3.Dot(d[i], x) / dz, v = Vector3.Dot(d[i], y) / dz;
+                double X = model[i, 0], Y = model[i, 1];
+                // u = (h0 X + h1 Y + h2) / (h6 X + h7 Y + 1), likewise v with h3..h5
+                A[2 * i, 0] = X; A[2 * i, 1] = Y; A[2 * i, 2] = 1; A[2 * i, 6] = -u * X; A[2 * i, 7] = -u * Y; A[2 * i, 8] = u;
+                A[2 * i + 1, 3] = X; A[2 * i + 1, 4] = Y; A[2 * i + 1, 5] = 1; A[2 * i + 1, 6] = -v * X; A[2 * i + 1, 7] = -v * Y; A[2 * i + 1, 8] = v;
+            }
+            if (!SolveLinear8(A, out var hv)) return false;
+
+            var h1 = new Vector3((float)hv[0], (float)hv[3], (float)hv[6]);
+            var h2 = new Vector3((float)hv[1], (float)hv[4], (float)hv[7]);
+            var h3 = new Vector3((float)hv[2], (float)hv[5], 1f);
+            float lambda = 2f / (h1.magnitude + h2.magnitude);
+            if (h3.z * lambda < 0) lambda = -lambda;      // tag must be in front of the camera
+            Vector3 ax = (h1 * lambda).normalized;
+            Vector3 ay = h2 * lambda;
+            ay = (ay - Vector3.Dot(ay, ax) * ax).normalized;
+            Vector3 t = h3 * lambda;
+
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 p = t + ax * (float)model[i, 0] + ay * (float)model[i, 1];   // camera-basis coordinates
+                corners[i] = c + x * p.x + y * p.y + z * p.z;
+            }
+            return true;
+        }
+
+        /// <summary>Solves an 8x8 linear system given as an augmented 8x9 matrix (Gaussian elimination, partial pivoting).</summary>
+        static bool SolveLinear8(double[,] a, out double[] result)
+        {
+            result = new double[8];
+            for (int col = 0; col < 8; col++)
+            {
+                int pivot = col;
+                for (int r = col + 1; r < 8; r++)
+                    if (System.Math.Abs(a[r, col]) > System.Math.Abs(a[pivot, col])) pivot = r;
+                if (System.Math.Abs(a[pivot, col]) < 1e-12) return false;
+                if (pivot != col)
+                    for (int k = 0; k < 9; k++) (a[col, k], a[pivot, k]) = (a[pivot, k], a[col, k]);
+                for (int r = 0; r < 8; r++)
+                {
+                    if (r == col) continue;
+                    double f = a[r, col] / a[col, col];
+                    if (f == 0) continue;
+                    for (int k = col; k < 9; k++) a[r, k] -= f * a[col, k];
+                }
+            }
+            for (int i = 0; i < 8; i++) result[i] = a[i, 8] / a[i, i];
             return true;
         }
 

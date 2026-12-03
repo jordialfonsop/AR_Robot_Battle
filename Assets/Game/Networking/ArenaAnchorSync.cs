@@ -10,7 +10,7 @@ namespace ARRB.Networking
     {
         /// <summary>No arena frame yet.</summary>
         None,
-        /// <summary>This headset calibrated the arena from the floor marker by itself.</summary>
+        /// <summary>This headset calibrated the arena from the arena marker by itself.</summary>
         Marker,
         /// <summary>The arena follows the host's shared spatial anchor (same physical frame on every headset).</summary>
         SharedAnchor,
@@ -44,13 +44,13 @@ namespace ARRB.Networking
     /// <summary>
     /// Puts every headset in the same physical arena frame.
     ///
-    /// Host: once its <see cref="ArenaFrame"/> is calibrated from the floor marker, it creates a spatial anchor at
+    /// Host: once its <see cref="ArenaFrame"/> is calibrated from the arena marker, it creates a spatial anchor at
     /// the arena origin, saves it and shares it with a random group UUID (Meta group sharing; no user IDs needed),
     /// then publishes the anchor UUID. The host's arena then follows the anchor (drift-corrected).
     ///
     /// Clients: load the shared anchor by group UUID, localize it and make their arena follow it. Until then — or
     /// if anything fails (no network, Editor without a headset, anchor not found) — clients calibrate from the
-    /// floor marker themselves, which also yields the same frame because the marker is the same physical object.
+    /// arena marker themselves, which also yields the same frame because the marker is the same physical object.
     /// </summary>
     public sealed class ArenaAnchorSync : NetworkBehaviour
     {
@@ -142,7 +142,7 @@ namespace ARRB.Networking
             }
             catch (Exception e)
             {
-                Status = "anchor sharing failed (" + e.Message + "); players use the floor marker";
+                Status = "anchor sharing failed (" + e.Message + "); players use the arena marker";
                 Debug.LogWarning("[ARRB] " + Status);
             }
             finally
@@ -189,7 +189,7 @@ namespace ARRB.Networking
             }
             catch (Exception e)
             {
-                Status = "shared anchor unavailable (" + e.Message + "); using the floor marker";
+                Status = "shared anchor unavailable (" + e.Message + "); using the arena marker";
                 Debug.LogWarning("[ARRB] " + Status);
                 if (arena != null && !arena.IsCalibrated && !arena.IsCalibrating) arena.BeginCalibration();
             }

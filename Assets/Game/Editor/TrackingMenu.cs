@@ -111,11 +111,16 @@ namespace ARRB.EditorTools
 
         public static Material GetOrCreateLineMaterial()
         {
+            // Unlit, alpha-blended, vertex colours (LineRenderer colours), hidden behind real objects (Depth API).
+            var shader = Shader.Find("ARRB/UnlitOccluded");
+            if (shader == null) throw new System.Exception("Shader ARRB/UnlitOccluded not found");
             var mat = AssetDatabase.LoadAssetAtPath<Material>(LineMaterialPath);
-            if (mat != null) return mat;
+            if (mat != null)
+            {
+                if (mat.shader != shader) { mat.shader = shader; EditorUtility.SetDirty(mat); AssetDatabase.SaveAssets(); }
+                return mat;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(LineMaterialPath));
-            // Sprites/Default: unlit, alpha-blended, uses vertex colours (LineRenderer colours).
-            var shader = Shader.Find("Sprites/Default");
             mat = new Material(shader) { name = "ARRB_Line" };
             AssetDatabase.CreateAsset(mat, LineMaterialPath);
             AssetDatabase.SaveAssets();
@@ -133,9 +138,9 @@ namespace ARRB.EditorTools
 
         public static readonly TagSpec[] DefaultTags =
         {
-            new TagSpec(0, "Arena marker - tape flat on the floor, arrow = arena forward (+Z)", 120f),
-            new TagSpec(1, "Robot 1 (Red) - tape flat on the top plate, arrow = robot front", 70f),
-            new TagSpec(2, "Robot 2 (Blue) - tape flat on the top plate, arrow = robot front", 70f),
+            new TagSpec(0, "Arena marker - tape flat on the play surface (floor, table...), arrow = arena forward (+Z)", 100f),
+            new TagSpec(1, "e-puck 1 (Red) - glue on a card flat on top of the robot, arrow = robot front", 40f),
+            new TagSpec(2, "e-puck 2 (Blue) - glue on a card flat on top of the robot, arrow = robot front", 40f),
         };
 
         [MenuItem("AR Robot Battle/Tracking/Export Printable Tags (SVG)")]

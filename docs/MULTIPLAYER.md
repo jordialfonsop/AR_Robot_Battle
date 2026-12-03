@@ -39,14 +39,14 @@ is, agree on who drives which robot, and see each robot in the same physical pla
 
 Every headset has its own tracking origin, so the arena must be expressed in a frame they share.
 
-1. **Host:** once its `ArenaFrame` is calibrated from the floor marker, it creates an
+1. **Host:** once its `ArenaFrame` is calibrated from the arena marker, it creates an
    `OVRSpatialAnchor` at the arena origin, saves it, and **shares it to a random group UUID** (Meta
    group-based sharing; no Meta user IDs needed). It then publishes the group and anchor UUIDs
    through a NetworkVariable. The host's arena follows the anchor from then on.
 2. **Client:** loads the shared anchors for that group, localizes the arena anchor and makes its
    `ArenaFrame` follow it.
 3. **Fallback:** until the anchor arrives, or if anything fails (no network, Editor without a
-   headset, anchor not found), each headset calibrates from the **floor marker** itself. Because
+   headset, anchor not found), each headset calibrates from the **arena marker** itself. Because
    the marker is the same physical object, that also gives a shared frame. It just needs a look at
    the marker, and it doesn't correct drift.
 4. **Verification:** whenever a headset sees the marker after calibration, the debug panel shows a

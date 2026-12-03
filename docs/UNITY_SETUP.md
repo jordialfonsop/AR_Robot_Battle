@@ -1,7 +1,16 @@
 # Unity project setup (Quest 3)
 
-The Unity project lives at the repo root (Unity **6000.3.29f1**, URP, Meta XR SDK 81, OpenXR,
-Input System, Netcode for GameObjects).
+The Unity project lives at the repo root (Unity **6000.3.29f1**, URP, Meta XR SDK 209, OpenXR,
+Unity OpenXR: Meta 2.5.1 (for the Depth API), Input System, Netcode for GameObjects).
+
+`AR Robot Battle → Quest → 1. Set Up Project + Dev Scene` does all of the settings below in one go, including
+the Depth API (real-world occlusion):
+- OpenXR features **Meta Quest: Occlusion**, **Meta Quest: Session** and **Composition Layers Support**
+- Scene support **Required** (`USE_SCENE` permission), requested at startup
+- Quest 3 / 3S target devices
+- an `EnvironmentDepthManager` + `RealWorldOcclusion` on the camera rig
+
+The manual steps are kept here for reference.
 
 ## 1. First open
 

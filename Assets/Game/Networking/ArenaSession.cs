@@ -15,6 +15,8 @@ namespace ARRB.Networking
         Host,
         Client,
         Offline,
+        /// <summary>Do nothing until told: the main menu calls StartHost / StartBrowsing / Join / Leave.</summary>
+        Menu,
     }
 
     /// <summary>
@@ -34,11 +36,17 @@ namespace ARRB.Networking
         [SerializeField] float autoDiscoverSeconds = 3f;
         [SerializeField] float connectTimeoutSeconds = 10f;
 
-        enum Phase { Idle, Discovering, Hosting, Connecting, Connected, Restarting }
+        enum Phase { Idle, Discovering, Browsing, Hosting, Connecting, Connected, Restarting }
 
         public string Status { get; private set; } = "Idle";
         public SessionRole ActiveRole { get; private set; } = SessionRole.Offline;
         public bool IsActive => _phase == Phase.Hosting || _phase == Phase.Connected;
+        public bool IsHost => _phase == Phase.Hosting;
+        public bool IsBusy => _phase == Phase.Connecting || _phase == Phase.Discovering || _phase == Phase.Restarting;
+        public bool IsBrowsing => _phase == Phase.Browsing;
+
+        /// <summary>Sessions found while browsing (menu "Join a game").</summary>
+        public List<DiscoveredSession> Sessions => _browser != null ? _browser.Snapshot() : new List<DiscoveredSession>();
         public int PlayerCount => _nm != null && _nm.IsServer ? _nm.ConnectedClientsIds.Count : _lastPlayers;
 
         NetworkManager _nm;
@@ -84,6 +92,7 @@ namespace ARRB.Networking
         void Start()
         {
             if (role == SessionRole.Offline) { Status = "Offline"; return; }
+            if (role == SessionRole.Menu) { Status = "Not in a game"; return; }
             if (role == SessionRole.Host) StartHost();
             else BeginDiscovery(role == SessionRole.Client ? float.PositiveInfinity : autoDiscoverSeconds);
         }
@@ -143,6 +152,21 @@ namespace ARRB.Networking
             Debug.Log("[ARRB] " + Status);
         }
 
+        /// <summary>Listen for sessions without joining (menu shows <see cref="Sessions"/>).</summary>
+        public void StartBrowsing()
+        {
+            if (IsActive || _phase == Phase.Connecting) return;
+            StopThreads();
+            try { _browser = new SessionBrowser(discoveryPort); }
+            catch (System.Exception e)
+            {
+                Status = "Can't look for games: " + e.Message;
+                return;
+            }
+            _phase = Phase.Browsing;
+            Status = "Looking for games...";
+        }
+
         public void Leave()
         {
             StopThreads();
@@ -150,7 +174,7 @@ namespace ARRB.Networking
             if (RobotClaimGate.Current is NetworkClaimGate) RobotClaimGate.Current = null;
             ActiveRole = SessionRole.Offline;
             _phase = Phase.Idle;
-            Status = "Offline";
+            Status = role == SessionRole.Menu ? "Not in a game" : "Offline";
         }
 
         // ------------------------------------------------------------ state machine
@@ -178,6 +202,12 @@ namespace ARRB.Networking
                     else Status = float.IsPositiveInfinity(_phaseUntil)
                         ? "Looking for a session..."
                         : $"Looking for a session... (hosting in {_phaseUntil - Time.unscaledTime:F0}s)";
+                    break;
+                }
+                case Phase.Browsing:
+                {
+                    int n = _browser != null ? _browser.Snapshot().Count : 0;
+                    Status = n == 0 ? "Looking for games..." : $"Found {n} game(s)";
                     break;
                 }
                 case Phase.Hosting:
@@ -234,6 +264,13 @@ namespace ARRB.Networking
             StopThreads();
             if (RobotClaimGate.Current is NetworkClaimGate) RobotClaimGate.Current = null;
             ActiveRole = SessionRole.Offline;
+            if (role == SessionRole.Menu)
+            {
+                // Menu-driven: go back to the menu instead of auto-rejoining.
+                _phase = Phase.Idle;
+                Status = Status + " - open the menu to host or join";
+                return;
+            }
             _phase = Phase.Restarting;
             _pendingRole = role == SessionRole.Offline ? SessionRole.Auto : role;
             _phaseUntil = Time.unscaledTime + delay;

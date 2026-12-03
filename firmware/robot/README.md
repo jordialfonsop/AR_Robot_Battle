@@ -1,4 +1,8 @@
-# Robot firmware (ESP32)
+# Robot firmware for a DIY ESP32 robot (optional)
+
+> **The project uses e-puck robots**, connected through `tools/epuck_bridge.py`; see
+> [docs/EPUCK.md](../../docs/EPUCK.md). This firmware is for building your own Wi‑Fi robot instead. It
+> speaks the same protocol, so the app works with either, and needs no bridge.
 
 Speaks the UDP protocol in [docs/PROTOCOL.md](../../docs/PROTOCOL.md). Its behaviour mirrors the
 Python simulator (`tools/arrb/sim.py`), which has automated tests.

@@ -74,45 +74,93 @@ namespace ARRB.Tests
 
     public class ArenaCalibratorTests
     {
-        [Test]
-        public void AveragesSamplesAndCorrectsFloorHeight()
+        // Calibration solves every sighting on a reference plane 1 m below the camera (like RobotTracker does)
+        // and must recover the marker's true height from its printed size: floor, table, anything flat.
+        static ArenaCalibrator Calibrate(Vector3 trueCenter, float yaw, float size, int n, float camHeight = 1.3f, int seed = 1)
         {
-            // True floor at y = 0.03 (guardian floor slightly off); we assume 0.
-            const float trueFloor = 0.03f;
             var cal = new ArenaCalibrator();
-            var rng = new System.Random(1);
-            var trueCenter = new Vector3(0.1f, trueFloor, 0.4f);
-            for (int i = 0; i < 30; i++)
+            var rng = new System.Random(seed);
+            for (int i = 0; i < n; i++)
             {
                 var cam = TrackingTestUtil.PlayerCamera();
-                cam.Pose.position += new Vector3((float)rng.NextDouble() * 0.2f - 0.1f, 0, (float)rng.NextDouble() * 0.1f);
-                var rays = TrackingTestUtil.Rays(cam, TrackingTestUtil.Corners(trueCenter, 15f, 0.12f));
-                Assert.IsTrue(TagGeometry.SolveOnHorizontalPlane(rays[0], rays[1], rays[2], rays[3], 0f, 0.12f, out var s));
+                cam.Pose.position = new Vector3(trueCenter.x, camHeight, trueCenter.z - 0.7f)
+                                    + new Vector3((float)rng.NextDouble() * 0.2f - 0.1f, 0, (float)rng.NextDouble() * 0.1f);
+                var rays = TrackingTestUtil.Rays(cam, TrackingTestUtil.Corners(trueCenter, yaw, size));
+                Assert.IsTrue(TagGeometry.SolveOnHorizontalPlane(rays[0], rays[1], rays[2], rays[3],
+                    cam.Pose.position.y - 1f, size, out var s));
                 cal.Add(s, cam.Pose.position);
             }
-            Assert.IsTrue(cal.TryCompute(0f, 0.2f, out var r));
-            Assert.AreEqual(trueFloor, r.FloorY, 0.002f);
+            return cal;
+        }
+
+        [Test]
+        public void MarkerOnTheFloorSetsTheSurface()
+        {
+            var trueCenter = new Vector3(0.1f, 0.03f, 0.4f);   // headset floor slightly off: irrelevant
+            Assert.IsTrue(Calibrate(trueCenter, 15f, 0.10f, 30).TryCompute(out var r, out var problem), problem);
+            Assert.AreEqual(0.03f, r.SurfaceY, 0.002f);
             Assert.Less(Vector3.Distance(r.Origin, trueCenter), 0.002f);
             Assert.AreEqual(15f, r.YawDegrees, 0.2f);
             Assert.Less(r.PositionSpread, 0.002f);
         }
 
         [Test]
-        public void IgnoresImplausibleFloorEstimate()
+        public void MarkerOnATableSetsTheSurfaceThere()
         {
+            // Table 75 cm high, player standing (eyes at 1.6 m): the arena goes on the table, not the floor.
+            var trueCenter = new Vector3(-0.2f, 0.75f, 0.6f);
+            Assert.IsTrue(Calibrate(trueCenter, -30f, 0.10f, 30, camHeight: 1.6f).TryCompute(out var r, out var problem), problem);
+            Assert.AreEqual(0.75f, r.SurfaceY, 0.003f);
+            Assert.Less(Vector3.Distance(r.Origin, trueCenter), 0.003f);
+            Assert.AreEqual(-30f, r.YawDegrees, 0.2f);
+        }
+
+        [Test]
+        public void MarkerWellBelowTheHeadsetFloorStillWorks()
+        {
+            // The headset's own floor is 35 cm off: nothing depends on it any more.
+            var trueCenter = new Vector3(0f, -0.35f, 0.5f);
+            Assert.IsTrue(Calibrate(trueCenter, 0f, 0.10f, 10).TryCompute(out var r, out _));
+            Assert.AreEqual(-0.35f, r.SurfaceY, 0.005f);
+        }
+
+        [Test]
+        public void RejectsSurfaceAtOrAboveTheHeadset()
+        {
+            // A tag far bigger than its stated size (wrong print / wrong tag) seems to lie just below the eyes.
             var cal = new ArenaCalibrator();
             var cam = TrackingTestUtil.PlayerCamera();
-            // Tag printed at the wrong size: the size-based floor estimate is way off and must be ignored.
             var rays = TrackingTestUtil.Rays(cam, TrackingTestUtil.Corners(new Vector3(0, 0, 0.3f), 0f, 0.20f));
-            TagGeometry.SolveOnHorizontalPlane(rays[0], rays[1], rays[2], rays[3], 0f, 0.12f, out var s);
+            Assert.IsTrue(TagGeometry.SolveOnHorizontalPlane(rays[0], rays[1], rays[2], rays[3], 0.3f, 0.01f, out var s));
             cal.Add(s, cam.Pose.position);
-            Assert.IsTrue(cal.TryCompute(0f, 0.2f, out var r));
-            Assert.AreEqual(0f, r.FloorY, 1e-5f);
+            Assert.IsFalse(cal.TryCompute(out _, out var problem));
+            StringAssert.Contains("flat", problem);
+        }
+
+        [Test]
+        public void TiltTellsFlatFromHeldUpMarkers()
+        {
+            var cam = TrackingTestUtil.PlayerCamera();
+            var flat = TrackingTestUtil.Corners(new Vector3(0, 0.75f, 0.2f), 20f, 0.10f);
+            var r = TrackingTestUtil.Rays(cam, flat);
+            Assert.IsTrue(TagGeometry.TryGetTilt(r[0], r[1], r[2], r[3], 0.10f, out float t0));
+            Assert.Less(t0, 5f);
+
+            // Same tag tilted 50 degrees about its left-right axis (held up towards the player).
+            var c = new Vector3(0, 0.75f, 0.2f);
+            var tilt = Quaternion.AngleAxis(-50f, Quaternion.Euler(0, 20f, 0) * Vector3.right);
+            var tilted = new Vector3[4];
+            for (int i = 0; i < 4; i++) tilted[i] = c + tilt * (flat[i] - c);
+            r = TrackingTestUtil.Rays(cam, tilted);
+            Assert.IsTrue(TagGeometry.TryGetTilt(r[0], r[1], r[2], r[3], 0.10f, out float t1));
+            Assert.AreEqual(50f, t1, 5f);
         }
     }
 
     public class AprilTagTests
     {
+        // Single-threaded: the native worker pool has crashed the Editor when detectors are created back to back.
+        internal static AprilTagSettings TestTagSettings { get { var s = AprilTagSettings.Default; s.Threads = 1; return s; } }
         [Test]
         public void RendersTagStandard41h12()
         {
@@ -147,7 +195,7 @@ namespace ARRB.Tests
         {
             const int w = 320, h = 240;
             var img = UprightImage(1, w, h, 12, 100, 60);
-            using var det = new AprilTagDetector(w, h, AprilTagSettings.Default);
+            using var det = new AprilTagDetector(w, h, TestTagSettings);
             var results = new List<RawTagDetection>();
             det.Detect(img, results);
 
@@ -170,7 +218,7 @@ namespace ARRB.Tests
         {
             const int w = 320, h = 240;
             var img = UprightImage(2, w, h, 12, 100, 60, quarterTurns: 1);   // printed top now points right
-            using var det = new AprilTagDetector(w, h, AprilTagSettings.Default);
+            using var det = new AprilTagDetector(w, h, TestTagSettings);
             var results = new List<RawTagDetection>();
             det.Detect(img, results);
             Assert.AreEqual(1, results.Count);
@@ -186,7 +234,7 @@ namespace ARRB.Tests
         {
             var img = new byte[320 * 240];
             for (int i = 0; i < img.Length; i++) img[i] = (byte)(i * 7 % 256);
-            using var det = new AprilTagDetector(320, 240, AprilTagSettings.Default);
+            using var det = new AprilTagDetector(320, 240, TestTagSettings);
             var results = new List<RawTagDetection>();
             det.Detect(img, results);
             Assert.AreEqual(0, results.Count);
@@ -196,19 +244,21 @@ namespace ARRB.Tests
     /// <summary>Whole chain: synthetic camera image → AprilTag → rays → plane solve → robot pose.</summary>
     public class TrackingEndToEndTests
     {
+        // Single-threaded: the native worker pool has crashed the Editor when detectors are created back to back.
+        internal static AprilTagSettings TestTagSettings { get { var s = AprilTagSettings.Default; s.Threads = 1; return s; } }
         [Test]
         public void RecoversRobotAndArenaPosesFromRenderedImage()
         {
             var cam = TrackingTestUtil.PlayerCamera(1280, 960, 80f);
             var tags = new[]
             {
-                new SyntheticTagRenderer.PlacedTag { Id = 0, Center = new Vector3(0f, 0f, 0.15f), YawDegrees = 5f, BorderSize = 0.12f },
-                new SyntheticTagRenderer.PlacedTag { Id = 1, Center = new Vector3(-0.35f, 0.08f, 0.45f), YawDegrees = 40f, BorderSize = 0.07f },
-                new SyntheticTagRenderer.PlacedTag { Id = 2, Center = new Vector3(0.4f, 0.08f, 0.6f), YawDegrees = -150f, BorderSize = 0.07f },
+                new SyntheticTagRenderer.PlacedTag { Id = 0, Center = new Vector3(0f, 0f, 0.15f), YawDegrees = 5f, BorderSize = 0.10f },
+                new SyntheticTagRenderer.PlacedTag { Id = 1, Center = new Vector3(-0.35f, 0.055f, 0.45f), YawDegrees = 40f, BorderSize = 0.04f },
+                new SyntheticTagRenderer.PlacedTag { Id = 2, Center = new Vector3(0.4f, 0.055f, 0.6f), YawDegrees = -150f, BorderSize = 0.04f },
             };
             var img = new SyntheticTagRenderer().Render(cam, tags);
 
-            using var det = new AprilTagDetector(cam.Width, cam.Height, AprilTagSettings.Default);
+            using var det = new AprilTagDetector(cam.Width, cam.Height, TestTagSettings);
             var found = new List<RawTagDetection>();
             det.Detect(img, found);
             Assert.AreEqual(3, found.Count, "expected all three tags");
@@ -233,11 +283,11 @@ namespace ARRB.Tests
             var cam = TrackingTestUtil.PlayerCamera(1280, 960, 80f);
             var tags = new[]
             {
-                new SyntheticTagRenderer.PlacedTag { Id = 0, Center = new Vector3(0.05f, 0f, 0.2f), YawDegrees = 90f, BorderSize = 0.12f },
-                new SyntheticTagRenderer.PlacedTag { Id = 1, Center = new Vector3(0.3f, 0.08f, 0.5f), YawDegrees = 0f, BorderSize = 0.07f },
+                new SyntheticTagRenderer.PlacedTag { Id = 0, Center = new Vector3(0.05f, 0f, 0.2f), YawDegrees = 90f, BorderSize = 0.10f },
+                new SyntheticTagRenderer.PlacedTag { Id = 1, Center = new Vector3(0.3f, 0.055f, 0.5f), YawDegrees = 0f, BorderSize = 0.04f },
             };
             var img = new SyntheticTagRenderer().Render(cam, tags);
-            using var det = new AprilTagDetector(cam.Width, cam.Height, AprilTagSettings.Default);
+            using var det = new AprilTagDetector(cam.Width, cam.Height, TestTagSettings);
             var found = new List<RawTagDetection>();
             det.Detect(img, found);
 

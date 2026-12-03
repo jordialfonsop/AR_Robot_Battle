@@ -16,6 +16,13 @@ namespace ARRB.Networking
         public byte HasPose, Tracked, Mode, HasOdometry;
     }
 
+    /// <summary>Simulated robot state shown to its driver (virtual robots mode).</summary>
+    public struct VirtualStateNet : INetworkSerializeByMemcpy
+    {
+        public byte Enabled, Failsafe;
+        public sbyte LeftOut, RightOut;
+    }
+
     /// <summary>Pure ownership rule (unit-tested): who may take a robot.</summary>
     public static class RobotOwnership
     {
@@ -46,6 +53,9 @@ namespace ARRB.Networking
         public readonly NetworkVariable<bool> MotorsAllowed = new NetworkVariable<bool>(true);
         public readonly NetworkVariable<byte> SpeedCapPct = new NetworkVariable<byte>(100);
         public readonly NetworkVariable<RobotPoseNet> Pose = new NetworkVariable<RobotPoseNet>();
+        public readonly NetworkVariable<VirtualStateNet> VirtualState = new NetworkVariable<VirtualStateNet>();
+
+        float _nextVirtualSend;
 
         public int ObservationsReceived { get; private set; }
         public int ObservationsSent { get; private set; }
@@ -169,6 +179,46 @@ namespace ARRB.Networking
             if (arena == null || !arena.IsCalibrated) return;   // our arena frame isn't aligned yet
             ObservationsSent++;
             SubmitObservationRpc(o.ArenaPosition, o.ArenaYaw, NetClock.TrackingToServer(o.CaptureTime), o.SizeError);
+        }
+
+        // ------------------------------------------------------------ virtual robots (owner -> host simulation)
+        /// <summary>Owner: send drive input for the simulated robot (30 Hz, unreliable; the sim has the firmware's failsafes).</summary>
+        public void SendVirtualDrive(float throttle, float steer, bool enabled, int speedCapPct)
+        {
+            if (!IsSpawned || Time.unscaledTime < _nextVirtualSend) return;
+            _nextVirtualSend = Time.unscaledTime + 1f / 30f;
+            VirtualDriveRpc((sbyte)Mathf.RoundToInt(Mathf.Clamp(throttle, -1f, 1f) * 100f),
+                (sbyte)Mathf.RoundToInt(Mathf.Clamp(steer, -1f, 1f) * 100f), enabled, (byte)Mathf.Clamp(speedCapPct, 0, 100));
+        }
+
+        public void SendVirtualEstop()
+        {
+            if (IsSpawned) VirtualEstopRpc();
+        }
+
+        [Rpc(SendTo.Server, Delivery = RpcDelivery.Unreliable)]
+        void VirtualDriveRpc(sbyte throttle, sbyte steer, bool enabled, byte speedCap, RpcParams rpcParams = default)
+        {
+            if (rpcParams.Receive.SenderClientId != Owner.Value) return;   // only the robot's owner drives it
+            bool allowed = MotorsAllowed.Value;
+            VirtualRobotSimulator.Instance?.Command(robotId, throttle / 100f, steer / 100f, enabled && allowed,
+                Mathf.Min(speedCap, SpeedCapPct.Value));
+        }
+
+        [Rpc(SendTo.Server)]
+        void VirtualEstopRpc() => VirtualRobotSimulator.Instance?.EstopAll();
+
+        /// <summary>Server: publish the simulated robot's motor state for its driver's status panel.</summary>
+        public void PublishVirtualState(ARRB.Robots.VirtualRobotModel m)
+        {
+            var v = new VirtualStateNet
+            {
+                Enabled = (byte)(m.Enabled ? 1 : 0), Failsafe = (byte)(m.Failsafe ? 1 : 0),
+                LeftOut = (sbyte)Mathf.RoundToInt(m.LeftOut), RightOut = (sbyte)Mathf.RoundToInt(m.RightOut),
+            };
+            var cur = VirtualState.Value;
+            if (cur.Enabled != v.Enabled || cur.Failsafe != v.Failsafe || cur.LeftOut != v.LeftOut || cur.RightOut != v.RightOut)
+                VirtualState.Value = v;
         }
 
         // ------------------------------------------------------------ odometry (owner client -> host)

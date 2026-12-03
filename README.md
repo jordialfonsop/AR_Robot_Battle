@@ -1,14 +1,15 @@
 # AR Robot Battle
 
 A mixed-reality robot battle for **Meta Quest 3**. Two players stand around a real arena, each
-wearing a Quest 3, and drive a real **ESP32/Arduino robot** with their Touch controllers. Through
+wearing a Quest 3, and drive a real **e-puck robot** (version 1) with their Touch controllers. Through
 passthrough they see the same virtual game layered on the physical arena. In the planned game,
 coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 
 > **Status: technical foundation, code complete (F0–F4).** It covers connecting to the robots,
 > driving them from the Quest, tracking them with the passthrough camera, fusing that with the
-> robots' own odometry, and colocated two-headset multiplayer. None of it has run on real headsets
-> or robots yet. The game itself comes next. See the [milestones](#project-status).
+> robots' own odometry, and colocated two-headset multiplayer. It runs on a Quest 3, but hasn't driven
+> a real e-puck yet; virtual robots let you test driving and multiplayer without them. The game itself
+> comes next. See the [milestones](#project-status).
 
 ---
 
@@ -22,15 +23,16 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
   2. [Get the code](#2-get-the-code)
   3. [Set up the network](#3-set-up-the-network)
   4. [Try it without hardware (simulator)](#4-try-it-without-hardware-simulator)
-  5. [Build the robots](#5-build-the-robots)
-  6. [Flash the firmware](#6-flash-the-firmware)
-  7. [Bench-test each robot from the PC](#7-bench-test-each-robot-from-the-pc)
+  5. [Prepare the e-pucks](#5-prepare-the-e-pucks)
+  6. [Pair the e-pucks with the laptop](#6-pair-the-e-pucks-with-the-laptop)
+  7. [Run the bridge and bench-test](#7-run-the-bridge-and-bench-test)
   8. [Set up the Unity project](#8-set-up-the-unity-project)
   9. [Create the dev scene](#9-create-the-dev-scene)
   10. [Test in the Unity Editor](#10-test-in-the-unity-editor)
   11. [Build and run on the Quest 3](#11-build-and-run-on-the-quest-3)
   12. [Set up robot tracking](#12-set-up-robot-tracking)
   13. [Play with two headsets](#13-play-with-two-headsets)
+  14. [Main menu, arena setup and virtual robots](#14-main-menu-arena-setup-and-virtual-robots)
 - [Controls](#controls)
 - [Running the tests](#running-the-tests)
 - [Troubleshooting](#troubleshooting)
@@ -41,7 +43,7 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 ## How it works
 
 ```
-        Quest 3 (one per player)                                  Robot (ESP32 + TB6612)
+        Quest 3 (one per player)                        laptop: e-puck bridge ──Bluetooth──► e-puck
  ┌──────────────────────────────────┐                     ┌──────────────────────────────┐
  │ Touch controllers                │                     │                              │
  │        │                         │  Claim / Drive 50 Hz│                              │
@@ -55,11 +57,15 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
                      all devices on one Wi-Fi network, UDP
 ```
 
-- **Connection:** robots join the arena Wi‑Fi and broadcast a beacon once a second. The Quest app
+The e-puck v1 talks only Bluetooth, so a **bridge** on a laptop (`tools/epuck_bridge.py`) pairs with
+each e-puck and presents it on the network as a robot speaking the project's UDP protocol. The safety
+rules below run in the bridge (the e-puck itself has no failsafe). Details: [docs/EPUCK.md](docs/EPUCK.md).
+
+- **Connection:** each robot (through the bridge) broadcasts a beacon on the arena Wi‑Fi once a second. The Quest app
   finds them, **claims** one with a random per-launch token, then streams drive commands at 50 Hz
   straight to its robot. The robot sends telemetry back (motor outputs, encoders, battery, state).
   The full byte format is in [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- **Safety is built into the robot:**
+- **Safety is built into the robot side** (the e-puck bridge, or the firmware of a DIY robot):
   - The motors only turn while the robot is claimed, enabled, and receiving fresh drive commands.
   - If drive commands stop for 250 ms, the motors stop.
   - If the enable heartbeat stops for 1 s, the robot disables itself.
@@ -68,7 +74,7 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 - **Driving:** the Quest controllers are read with Unity's Input System, with a dead zone, an
   exponential curve and haptic feedback. The robot mixes throttle and steering into left/right
   wheel speeds.
-- **Tracking:** each robot carries a printed AprilTag on top, and the arena has one on the floor.
+- **Tracking:** each robot carries a printed AprilTag on top, and the arena has one lying flat on the play surface (floor, table...).
   The app reads the Quest 3 passthrough camera, detects the tags with the native AprilTag library
   on a worker thread, and intersects each tag's corner rays with the plane it sits on. That gives
   every robot a position and heading in **arena coordinates**, and a coloured hologram ring follows
@@ -80,7 +86,7 @@ coins spawn on the floor and after 2 minutes the robot with the most coins wins.
 - **Multiplayer:**
   - **Joining:** the first headset to start hosts a Netcode for GameObjects session; the others
     find it on the LAN and join automatically.
-  - **Shared arena:** the host anchors the arena at the floor marker with a Meta **shared spatial
+  - **Shared arena:** the host anchors the arena at the arena marker with a Meta **shared spatial
     anchor**, so every headset uses the same physical frame. If anchor sharing fails, each headset
     calibrates from the marker itself.
   - **Robot ownership:** the host decides who drives which robot.
@@ -106,23 +112,34 @@ The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 ```
 AR_Robot_Battle/                 repo root = Unity project
 ├─ Assets/Game/
-│  ├─ Robots/                    RobotProtocol, RobotDiscovery, RobotLink, RobotDriver, RobotStatusHud
+│  ├─ Robots/                    RobotProtocol, RobotDiscovery, RobotLink, RobotDriver, RobotStatusHud,
+│  │                             SteeringWheel, ControllerModel (cartoon controllers on the wheel)
 │  ├─ Tracking/                  PassthroughTagTracker, AprilTagDetector, TagGeometry, ArenaFrame,
 │  │                             RobotTracker, RobotFusionFilter, RobotOdometry(Feeder),
 │  │                             RobotHologram, TrackingDebugHud
 │  ├─ Networking/                ArenaSession, SessionDiscovery, NetworkedRobot, NetSessionState,
-│  │                             ArenaAnchorSync
+│  │                             ArenaAnchorSync, VirtualRobotSimulator
+│  ├─ UI/                        MainMenu (pages + navigation), MenuView, TitleScreen, DriveHud,
+│  │                             DebugPanels (developer mode), UiKit (palette, meshes, labels),
+│  │                             ArenaSetupTool
+│  ├─ Visuals/                   low-poly karts (VehicleFactory, RobotVehicles), ArenaDecor, LowPolyMesh,
+│  │                             RealWorldOcclusion, RenderQuality
+│  ├─ Audio/                     GameAudio (effects + music player); Resources/ARRB = generated clips
+│  ├─ Shaders/                   ARRB/ToonVertexColor (flat toon shading, Quest stereo-safe)
 │  ├─ Editor/                    project setup, "Add Robot Driver" / "Add Tracking" / "Add Multiplayer"
 │  │                             menus, tag export, net smoke-test build
 │  └─ Tests/                     EditMode tests (protocol, simulator, tracking, networking) and
 │                                NetSmoke (headless two-process multiplayer test scene)
 ├─ Packages/, ProjectSettings/   Unity 6000.3.29f1, URP, Meta XR SDK 209 (Core + MRUK), OpenXR,
+│                                OpenXR: Meta + AR Foundation (Depth API occlusion),
 │                                Input System, NGO, AprilTag (jp.keijiro.apriltag)
-├─ firmware/robot/               PlatformIO project for the ESP32 robots
+├─ firmware/robot/               PlatformIO firmware for a DIY ESP32 robot (alternative to the e-puck)
 ├─ tools/
 │  ├─ arrb/                      Python protocol, robot simulator, client
-│  ├─ robot_sim.py               run 1–2 simulated robots on the PC
+│  ├─ epuck_bridge.py            e-puck (Bluetooth) <-> network bridge
+│  ├─ robot_sim.py               run 1–2 simulated robots (e-puck geometry) on the PC
 │  ├─ drive_test.py              drive a robot from the PC keyboard
+│  ├─ audio/                     make_game_audio.py + synth.py: generates every sound effect and the music
 │  ├─ net_smoke.py               multiplayer smoke test (host + 2 clients in turn + 2 sim robots)
 │  └─ tests/                     Python tests
 └─ docs/                         plan, protocol, tracking, multiplayer, Unity setup notes
@@ -143,8 +160,7 @@ setup the earlier steps already proved works.
 | Tool | Version | Used for |
 |---|---|---|
 | [Unity Hub](https://unity.com/download) + **Unity 6000.3.29f1** | with **Android Build Support** (OpenJDK + Android SDK & NDK) | The Quest app |
-| [Python](https://www.python.org/downloads/) | 3.9+ (standard library only, incl. tkinter) | Simulator, drive tool, tests |
-| [PlatformIO](https://platformio.org/install) | VS Code extension or `pip install platformio` | Building and flashing the firmware |
+| [Python](https://www.python.org/downloads/) | 3.9+ (incl. tkinter) + `pip install -r tools/requirements.txt` (pyserial, for the e-puck bridge) | e-puck bridge, simulator, drive tool, tests |
 | [Meta Horizon app](https://www.meta.com/help/quest/articles/headsets-and-accessories/meta-quest-app/) (phone) | — | Turning on Developer Mode on the headset |
 | Git | — | Getting the code |
 
@@ -153,13 +169,14 @@ setup the earlier steps already proved works.
 | Item | Qty | Notes |
 |---|---|---|
 | Meta Quest 3 (or 3S) + Touch controllers | 1–2 | One per player. Developer Mode on. |
-| USB‑C cable | 1 | PC ↔ Quest for building, PC ↔ ESP32 for flashing |
-| Wi‑Fi router | 1 | **Dedicated** to the arena (see step 3) |
-| Arduino Nano ESP32 (or ESP32 DevKit) | 1 per robot | |
-| TB6612FNG motor driver | 1 per robot | |
-| N20 gear motors **with encoders** + wheels, caster | 2 per robot | Encoders are optional, but needed later for tracking fusion |
-| Battery: 2S LiPo or 2×18650 (+ holder) | 1 per robot | Plus a resistor divider (e.g. 100k/100k) for battery sensing (optional) |
-| Chassis with a flat top plate | 1 per robot | The tracking marker goes on top (F2) |
+| USB‑C cable | 1 | PC ↔ Quest for building |
+| Wi‑Fi router or phone hotspot | 1 | **Dedicated** to the arena (see step 3). Not eduroam. |
+| **e-puck v1** robots | 1 per player | GCtronic standard firmware, selector on the sercom position |
+| Laptop with Bluetooth | 1 | Runs the e-puck bridge; on the arena Wi‑Fi, within ~10 m of the robots |
+| Small stiff cards (~8 × 8 cm) | 1 per robot | Carry the 40 mm tracking tag flat on top of each e-puck |
+
+> Building your own Wi‑Fi robot instead? The ESP32 firmware for a DIY robot (TB6612 driver, N20 motors,
+> MPU‑6050) is in [firmware/robot](firmware/robot/README.md) and speaks the same protocol, no bridge needed.
 
 ### 2. Get the code
 
@@ -173,13 +190,14 @@ cd AR_Robot_Battle
 
 ### 3. Set up the network
 
-All devices talk over UDP on one local network: both Quests, both robots, and the PC while you are
-developing.
+All devices talk over UDP on one local network: both Quests and the bridge laptop (plus the PC
+while you are developing). The e-pucks themselves use Bluetooth to the laptop.
 
-- Use a **dedicated router**. School, office and venue Wi‑Fi usually blocks device-to-device
-  traffic ("client isolation"), and then nothing works.
-- The ESP32 only supports **2.4 GHz**. Make sure the router has a 2.4 GHz network; the Quests can
-  use 5 GHz on the same router.
+- Use a **dedicated router or a phone hotspot**. **eduroam won't work**: it isolates clients and puts
+  them on different subnets (tested: the PC and the Quest couldn't even ping each other). School,
+  office and venue Wi‑Fi usually do the same.
+- Give the hotspot internet access if you want shared spatial anchors. Without it, the headsets align
+  with the arena marker instead.
 - Use UDP ports **4210** (commands to robots) and **4211** (robot discovery beacons). Robots,
   headsets and the PC must be on the same subnet so broadcasts reach everyone.
 - On Windows, when Python or Unity first opens a network port, allow it on **Private networks** in
@@ -215,100 +233,91 @@ python tools/drive_test.py --demo
 ```
 
 Use `python tools/robot_sim.py --robots 2` to simulate both robots: "Red" with id 1 on port 4210,
-and "Blue" with id 2 on port 4212.
+and "Blue" with id 2 on port 4212. They behave like e-pucks: same top speed (12.9 cm/s), axle and wheel
+step counters.
 
-### 5. Build the robots
+### 5. Prepare the e-pucks
 
-Wire each robot as below for the **Arduino Nano ESP32**. The pins are defined in
-[firmware/robot/include/config.h](firmware/robot/include/config.h), which also has a pin map for a
-generic ESP32 DevKit.
+Full details are in [docs/EPUCK.md](docs/EPUCK.md).
 
-| TB6612 / sensor | Nano ESP32 |
-|---|---|
-| PWMA / AIN1 / AIN2 (left motor) | D5 / D6 / D7 |
-| PWMB / BIN1 / BIN2 (right motor) | D10 / D8 / D9 |
-| STBY | D4 |
-| Left encoder A / B | D2 / D3 |
-| Right encoder A / B | D11 / D12 |
-| Battery divider midpoint | A0 |
-| TB6612 VM | Battery + |
-| TB6612 VCC | 3V3 |
-| GND | Common ground: battery, ESP32 and driver |
+1. **Firmware and selector:** the e-pucks run GCtronic's standard firmware. Put the **selector on the
+   sercom position** (3 on the standard firmware).
+2. **Charge** them.
+3. **Tags:**
+   - Print [docs/tags/ARRB_tags_A4.pdf](docs/tags/ARRB_tags_A4.pdf) at **100 %** (page 1: e-puck
+     tags; page 2: arena marker).
+   - Cut out the 8 × 8 cm cards, glue each on stiff card and fix it **flat on top** of its e-puck, grey
+     arrow toward the robot's front.
+   - Tag 1 = Red = robot 1, tag 2 = Blue = robot 2.
 
-Power the ESP32 from the battery through a regulator or its VIN pin, within the board's rated
-input voltage. If you don't fit encoders or a battery divider, set `ENC_*` or `BATTERY_PIN` to `-1`
-in `config.h`.
+### 6. Pair the e-pucks with the laptop
 
-The onboard RGB LED shows the robot's state:
-
-| LED | Meaning |
-|---|---|
-| Fast white blink | No Wi‑Fi |
-| Slow blink in robot colour | Connected, free to claim |
-| Short pulse every second | Claimed, motors disabled |
-| Solid | Enabled and driving |
-
-### 6. Flash the firmware
-
-1. Create the Wi‑Fi secrets file. It is git-ignored, so it never gets committed:
+1. On the bridge laptop: **Settings → Bluetooth & devices → Add device → Bluetooth**.
+   - Pick `e-puck_XXXX`, where XXXX is the number on the robot's sticker.
+   - The PIN is that number.
+2. **More Bluetooth settings → COM Ports:** note each e-puck's **Outgoing** port, e.g. `COM7`.
+3. Install pyserial and check each link:
 
    ```powershell
-   copy firmware\robot\include\secrets.h.example firmware\robot\include\secrets.h
-   ```
-
-   Edit `secrets.h` and set `WIFI_SSID` and `WIFI_PASSWORD` for the arena router's 2.4 GHz network.
-
-2. Plug in the first robot over USB and flash it as **Red** (robot id 1):
-
-   ```powershell
-   cd firmware/robot
+   pip install -r tools/requirements.txt
    ```
 
    ```powershell
-   pio run -e red -t upload
+   python tools/epuck_bridge.py --probe COM7
    ```
 
-3. Plug in the second robot and flash it as **Blue** (robot id 2):
+   It should print the firmware version and the wheel counters. Add `--spin` to turn the wheels
+   briefly, with the **robot on a stand**.
 
-   ```powershell
-   pio run -e blue -t upload
-   ```
+### 7. Run the bridge and bench-test
 
-4. Check the serial output. The robot prints its IP address once it joins the Wi‑Fi:
+Connect the laptop to the arena router, then start the bridge with one `--robot ID=PORT` per e-puck:
 
-   ```powershell
-   pio device monitor -b 115200
-   ```
+```powershell
+python tools/epuck_bridge.py --robot 1=COM7 --robot 2=COM9
+```
 
-If you're using a generic ESP32 DevKit, change `board = arduino_nano_esp32` to `board = esp32dev`
-in [platformio.ini](firmware/robot/platformio.ini).
-
-### 7. Bench-test each robot from the PC
-
-Put the robot **on a stand with its wheels off the ground**, then:
+It prints a line per robot every second: Bluetooth round-trip, owner, enabled, motor output and step
+counters. In a second terminal, bench-test each robot:
 
 ```powershell
 python tools/drive_test.py --robot 1
 ```
 
-1. **Discovery:** the tool should print `Found robot 1 'Red' at <ip>` and claim it. The LED
-   switches to a short pulse.
-   - If the robot isn't found, connect to its IP directly with
-     `python tools/drive_test.py --ip <robot-ip> --robot 1`.
-2. **Direction:** press **E**, then **W**. Both wheels should turn forward.
-   - If a wheel spins backwards, set `INVERT_LEFT` or `INVERT_RIGHT` to `1` in `config.h` and
-     re-flash.
-3. **Steering:** **D** should turn right and **A** left.
-4. **Encoders:** while driving forward, the `enc L/R` telemetry values should count up. If one
-   counts down, set `INVERT_ENC_L` or `INVERT_ENC_R`.
-5. **Dead band:** if the wheels don't move at low speeds, raise `MOTOR_MIN_DUTY` (try 60).
-6. **Failsafe:** close the window while driving. The wheels must stop within about a quarter of a
-   second.
-7. **E‑STOP:** press **Space** while driving. All robots must stop.
+1. **Discovery:** `Found robot 1 'Red'`, then it claims it. The e-puck's green body LED turns on
+   when you press **E** (enable).
+2. **Direction:** **W** drives both wheels forward and the step counters go up. **D** turns right.
+3. **Failsafe:** close the window while driving. The bridge stops the wheels within about a quarter
+   of a second.
+4. **E‑STOP:** **Space** stops every robot.
 
-Repeat with `--robot 2` for the blue robot.
+> The e-puck keeps its last speed if the *laptop* dies, because it has no watchdog of its own. Keep the
+> arena walled and the robot's switch within reach.
 
 ### 8. Set up the Unity project
+
+> **Shortcut:** steps 8 and 9 are scripted. The repo already contains the result
+> (`Assets/Game/Scenes/ArenaDev.unity`), so you can go straight to the build in step 11.
+>
+> - **Re-run the setup:** **AR Robot Battle → Quest → 1. Set Up Project + Dev Scene**. It:
+>   - imports TMP Essentials
+>   - sets up the OpenXR plug-in, Meta Quest features and controller profiles
+>   - runs Meta's "Fix All"
+>   - builds the dev scene: camera rig + passthrough, robot driver, tracking, multiplayer
+> - **Build:** **AR Robot Battle → Quest → 2. Build APK** writes `Builds/Android/ARRobotBattle.apk`.
+>   A build step adds the camera, Wi‑Fi multicast and network permissions to the Android manifest.
+>
+> Without opening the Editor (close Unity first):
+>
+> ```powershell
+> & "C:\Program Files\Unity\Hub\Editor\6000.3.29f1\Editor\Unity.exe" -batchmode -projectPath . -buildTarget Android -executeMethod ARRB.EditorTools.QuestBuild.Build -logFile build.log
+> ```
+>
+> ```powershell
+> adb install -r -g Builds/Android/ARRobotBattle.apk
+> ```
+>
+> The manual steps below explain what the scripts do.
 
 1. **Unity Hub → Add → Add project from disk** and select the repository folder. Open it with
    **6000.3.29f1**.
@@ -405,25 +414,29 @@ the first free one by default, or click the left stick to switch.
 The headset finds the robots by looking for printed **AprilTag** markers through its passthrough
 camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
 
-1. **Print the tags** in [docs/tags/](docs/tags):
+1. **Print the tags:** [docs/tags/ARRB_tags_A4.pdf](docs/tags/ARRB_tags_A4.pdf) has everything on
+   two A4 pages. Page 1 has both e-puck tags (plus spares) on cut-out cards; page 2 has the arena
+   marker. The single SVGs are also in [docs/tags/](docs/tags):
 
    | File | Tag | Black square |
    |---|---|---|
-   | `tag0_120mm.svg` | Arena marker | 120 mm |
-   | `tag1_70mm.svg` | Robot 1 (Red) | 70 mm |
-   | `tag2_70mm.svg` | Robot 2 (Blue) | 70 mm |
+   | `tag0_100mm.svg` | Arena marker | 100 mm |
+   | `tag1_40mm.svg` | e-puck 1 (Red) | 40 mm |
+   | `tag2_40mm.svg` | e-puck 2 (Blue) | 40 mm |
 
-   - Open each file in a browser and print at **100 % / actual size** on **matte** paper. Check
-     the 100 mm ruler on the page, then measure the black square.
-   - To change the sizes, edit `DefaultTags` in `Assets/Game/Editor/TrackingMenu.cs`, then run
-     **AR Robot Battle → Tracking → Export Printable Tags (SVG)**. Also update the sizes on
-     `RobotTracker`.
+   - Print at **100 % / "Actual size"** (no fit-to-page) on **matte** paper. Check the 100 mm
+     ruler on each page, then measure the black squares.
+   - To regenerate: **AR Robot Battle → Tracking → Export Printable Tag Sheet (A4 PDF)** (or
+     *Export Printable Tags (SVG)*). If you change a size, update `TagSheetPdf` / `DefaultTags` and
+     the sizes on `RobotTracker` together.
 2. **Mount them:**
-   - **Arena marker:** tape it **flat on the floor** of the arena, e.g. in the centre. Its FRONT
+   - **Arena marker:** tape it **flat on the play surface** (the floor, a table, anything flat), e.g. in the centre.
+     The arena goes exactly where the marker is, at its height. Its FRONT
      arrow becomes the arena's forward direction.
-   - **Robot tags:** tape each one **flat on top of its robot**, centred, with the FRONT arrow
-     pointing to the robot's front. Leave the white margin visible.
-   - Measure each robot tag's **height above the floor**. You'll enter it in step 4.
+   - **Robot tags:** glue each on a stiff card and fix it **flat on top of its e-puck**, centred,
+     with the FRONT arrow pointing to the robot's front. Leave the white margin visible.
+   - Measure each robot tag's **height above the play surface**. The default is 5.5 cm; you'll enter it in
+     step 4.
 3. **OVRManager** (on the Camera Rig object in your dev scene):
    - Set **Tracking Origin Type = Floor Level**.
    - Under *Permission Requests On Startup*, tick **Passthrough Camera Access**.
@@ -433,22 +446,24 @@ camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
    - the passthrough camera component (left camera, 1280×960, 30 fps)
    - an `Arena` object
    - a `Tracking` object (tag detector + robot tracker)
-   - a debug text panel on the right controller
+   - a debug text panel on the right controller (hidden until you turn on *developer mode*:
+     hold the **right thumbstick click** for one second, or press **F1** in the Editor)
 
    On **Tracking → RobotTracker → Robots**, for each robot:
-   - set **Tag Height** to the height you measured;
-   - set **Odometry → Ticks Per Meter** to your encoder's counts per metre of travel. See
+   - set **Tag Height** to the height you measured (default 0.055 m);
+   - the odometry defaults are the e-puck's: **Ticks Per Meter 7764**, **Wheel Base 0.053**. See
      [Odometry calibration](docs/TRACKING.md#odometry-calibration).
 
-   `Tracking` also gets a `RobotOdometryFeeder`, which passes your robot's encoder and gyro
-   telemetry to the tracker. Older scenes: run the menu item again to add it.
+   `Tracking` also gets a `RobotOdometryFeeder`, which passes the wheel step counters of your robot
+   (reported by the bridge) to the tracker. Older scenes: run the menu item again to add it.
 5. **Build and run** (or press Play over Quest Link; the camera API works over Link too). Allow
    the camera permission when the headset asks.
-6. **Calibrate the arena:**
+6. **Calibrate the arena** (turn on developer mode first if you want to watch the debug panel):
    1. Stand where you'll play, look at the arena marker and hold still for about a second. The
       debug panel shows `calibrating n/30`.
-   2. When it's done, the arena outline and a forward arrow appear on the floor.
-   3. To recalibrate, click the **right thumbstick** (or press **C** in the Editor).
+   2. When it's done, the arena outline and a forward arrow appear on the play surface.
+   3. To recalibrate, give the **right thumbstick** a short click (or press **C** in the Editor). Holding
+      it for a second toggles developer mode instead.
 7. **Look at a robot:** a ring and heading arrow in its colour should sit around the physical robot
    and follow it while you drive.
    - The debug panel shows each robot's arena position, heading, speed and *size err*. A large size
@@ -464,7 +479,8 @@ Both headsets join one session, share the arena frame and see each robot in the 
 details are in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 
 1. In the dev scene, run **AR Robot Battle → Add Multiplayer To Scene**. This adds:
-   - `NetworkManager` + `ArenaSession` (auto host/join over the LAN)
+   - `NetworkManager` + `ArenaSession` (host/join over the LAN; menu-driven once the main menu is
+     added, see step 14)
    - `NetSession` (session state + shared arena anchor)
    - `NetRobot_1` and `NetRobot_2`
    - Meta anchor-sharing support (enabled in the project config)
@@ -474,18 +490,173 @@ details are in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 3. On **each headset**, turn on **Settings → Privacy & Safety → Device Permissions → Enhanced
    Spatial Services**. Anchor sharing needs it. Put both headsets on the **same Wi‑Fi as the
    robots**.
-4. **Start the first headset.** After about 3 s without finding a session it becomes the **host**.
-   Look at the arena marker to calibrate. The debug panel shows `Session: Hosting`, then `arena
-   anchor shared`.
-5. **Start the second headset.** It joins automatically (`Session: Connected to host`), loads the
-   shared anchor (`Alignment: SharedAnchor`), and the arena outline appears in the same place as on
-   the host.
+4. **First headset:** in the menu choose **Host a game → Real robots**. Then either look at the arena
+   marker, or use **Arena → Place by hand**. The debug panel (developer mode) shows `Session: Hosting`,
+   then `arena anchor shared`.
+5. **Second headset:** choose **Join a game** and pick the host from the list (`Session: Connected
+   to host`). It loads the shared anchor (`Alignment: SharedAnchor`), and the arena outline appears
+   in the same place as on the host.
    - If the anchor can't be loaded, it falls back to calibrating from the arena marker (`Alignment:
      Marker`). Look at the marker.
    - The *marker check* line should stay within a couple of centimetres.
 6. **Robots:** each player is **granted a different robot by the host**. A robot another player
    owns is skipped. Press **A** to enable yours. Both players see both robots' holograms; when you
    can't see a robot yourself, the host's pose is shown.
+
+### 14. Main menu, arena setup and virtual robots
+
+The app starts on a **title screen**: the ROBOT BATTLE logo on a spinning star badge, with a kart on a
+turntable. Press **A** (or the trigger) to get to the **menu**. Both float in front of you and follow
+your head lazily. Use the controllers, no pointer needed:
+
+| Control | Action |
+|---|---|
+| Thumbstick up/down | Choose |
+| **A** or trigger | Select |
+| **B** | Back (from the top of the menu, back to the title screen) |
+| Menu button (left controller) | Open / close the menu (pauses the game) |
+
+While the menu is open, the controllers don't drive the robot.
+
+| Menu item | Who | What it does |
+|---|---|---|
+| **Play solo** | anyone | One headset, no hardware: host a game with virtual robots in one step, then close the menu. |
+| **Host a game** → **Real robots** / **Virtual robots** | anyone | Start a session others can join (UDP beacon on the Wi‑Fi), with the e‑pucks or with robots **simulated by the host**. |
+| **Join a game** | anyone | List the games found on this Wi‑Fi and join one. |
+| **Arena** → **Scan the marker** | host | Use the printed arena marker, lying flat where you'll play. |
+| **Arena** → **Place by hand** | host | Place, rotate and size the play area on any flat surface, without the marker (see below). |
+| **Settings** → **Sound** / **Occlusion** | anyone | Music and effects, effects only or muted; real‑world occlusion on or off. |
+
+In a game the menu becomes **Paused**: **Resume**, **Arena** (host), **Settings** and **Leave game**.
+The line under the title says what's going on, e.g. `Hosting · 2 players · real robots · Arena 1.2 × 0.8 m`.
+
+**Drive badge.** While you drive, a small pill above the steering wheel tells you what to do next, in plain
+words: *Looking for a robot…*, *Waiting for the host…*, *Blaze ready · press A to start the motors*,
+*Lost Blaze · reconnecting…*, *Safety stop*. It flashes **GO!** when the motors start and then gets out of
+the way.
+
+**Developer mode.** The diagnostic panels (robot link on the left controller, tracking on the right, tag
+outlines) are hidden for players. **Hold the right thumbstick click for one second** (F1 in the Editor) to
+show them; do it again to hide them. While it is on, the menu also has a **Developer** page:
+- **Vehicles: tag tracking / virtual**: real robots located by their AprilTags, or virtual karts simulated
+  by the host. In a game the host switches it live; outside a game it picks what **Play solo** starts.
+- **Resolution**: the render scale.
+- **Debug panels**: hide them again.
+
+A short click of the same stick still recalibrates the arena.
+
+**Setting up the arena** (host): a yellow rectangle appears (on the current arena, or on the headset's floor 1.2 m ahead).
+
+| Control | Action |
+|---|---|
+| Hold the **right grip** and touch the surface with the right controller | **Only before any marker calibration:** put the arena on that surface, centred where you touched it. |
+| Hold the **right trigger** and point | Drag the rectangle across the surface |
+| **Right stick** left/right | Rotate it |
+| **Left stick** | Change width (left/right) and depth (up/down). Proportional: full stick doubles or halves the size every second, so anything from 10 cm to 100 m is a few seconds away. |
+| **A** | Confirm |
+| **B** | Cancel |
+
+**Where the arena goes.** The arena lies on a *play surface*, at whatever height that is: the floor,
+a table, a platform.
+- **With the marker:** the app measures the marker's height from its printed size, so it must print at
+  exactly 100 mm and lie flat. Sightings of a tilted or held-up marker are rejected; the debug panel
+  (developer mode) says why.
+- **The height is fixed by the marker.** Once the marker has set the surface, **Place by hand** can move,
+  rotate and resize the arena but not change its height. The label says "height set by the marker".
+- **By hand, without a marker:** you touch the surface with the controller (grip).
+- The Quest's own floor is only used as a starting guess before any arena is set.
+
+When you confirm, the arena takes that pose and size. The size is shared with every player, and the
+pose is shared as a spatial anchor, as with marker calibration.
+
+**Virtual robots** test the controls and the netcode without any hardware:
+- The host simulates one robot per `NetRobot`. The simulation uses the same rules as the firmware:
+  - mixing, speed cap and ramp
+  - motors stop 250 ms after the last command
+  - the robot disables itself after 1 s without commands
+- Robots stay inside the arena and don't overlap. If no arena is set, one is placed 1.2 m in front of
+  the host.
+- Each player is granted a robot by the host and drives it with the normal controls (**A** to enable,
+  triggers + left stick to drive). Driving input goes through the network to the host.
+- Every headset draws the robots at the host's replicated pose, so what you see is what the netcode
+  delivers (see **Visuals** below).
+- The left status panel (developer mode) shows `VIRTUAL ROBOTS`, your robot, its motor state and your inputs.
+
+**Testing the controls with one headset:**
+1. Choose **Play solo**. The menu closes and two virtual karts appear in an arena 1.2 m in front of you.
+   - If you set up the arena first, they appear in your arena instead.
+2. Press **A** to enable your kart. Its name tag shows **YOU**.
+3. Grab the **steering wheel** floating in front of you with the grips, and drive with the triggers.
+4. Click the left thumbstick to take over the other kart.
+
+The simulated karts move at real e‑puck speed (max 12.9 cm/s), so what you feel matches the real robots.
+
+**Visuals.** Every robot is drawn as a cartoony low‑poly kart in its team colour, with a glass dome,
+spinning wheels and a name tag. This applies both to virtual robots and to real e‑pucks tracked by
+the cameras. The kart is slightly bigger than an e‑puck, so it covers the real robot.
+- The body leans into turns, pitches when accelerating and kicks up dust puffs.
+- While only odometry carries a robot (no camera fix), the kart fades a little.
+- When the robot's position is lost, the kart turns grey and shows **?**.
+- The arena gets red/white curbs along its edges, traffic cones at the corners and a start mark in
+  the middle.
+- All of this uses one flat‑shaded toon shader (`ARRB/ToonVertexColor`) with procedural meshes, so
+  there are no model or texture assets to import.
+
+**Real‑world occlusion (Quest 3 / 3S).** The headset's live depth map of the room (Meta Depth API) hides
+the virtual things that are behind real ones: your hand, a chair, the other player, the edge of the table.
+- **Behind or in front:** a kart that drives behind a box on the arena disappears behind it. One that
+  drives in front of the box stays visible. A real point hides a virtual one as soon as it is about 1 cm
+  closer, with no distance bias.
+- **Ignored on purpose:** the arena surface itself (anything within 2 cm of it, or below it) and the real
+  robots under their karts never hide anything.
+- **How it works:** the shader test is in `Assets/Game/Shaders/ARRBOcclusion.hlsl`. The tuning (tolerance,
+  softness, surface margin) is on `RealWorldOcclusion`.
+- **Limits:** depth is coarser than the camera image and lags fast motion a little, so very thin objects
+  (fingers, cables) are fuzzy occluders.
+- **Toggle:** **Settings → Occlusion** in the menu. The debug panel (developer mode) shows its state.
+- It needs the **spatial data** permission (`USE_SCENE`), which is asked at first launch or granted by
+  `adb install -g`.
+- The menu, the HUD panels and the steering wheel are never occluded.
+
+**Resolution.** The eye buffers render at URP's maximum render scale, **2.0×** (twice the recommended
+resolution per axis), with foveated rendering off and 4× MSAA.
+- If the headset can't keep full frame rate, the scale steps down by 0.25 and the log says so.
+- **Developer → Resolution** in the menu (developer mode) picks a level by hand (1.0× to 2.0×). The debug
+  panel shows the current scale and fps.
+- The passthrough video is composited by the headset itself and isn't affected.
+
+**Steering wheel.** While you drive, a cartoony steering wheel floats about 45 cm in front of you and
+30 cm below your eyes:
+- It has a violet rim, pink grips, a yellow top marker, and a hub in your kart's colour.
+- **Squeeze the grip** on one or both controllers near the rim and turn it like a car wheel. 90° each way
+  is full lock, where the wheel stops with a click of vibration.
+- Let go and it springs back to the centre.
+- **Triggers** are still the throttle: index fingers on the triggers, middle fingers on the grips.
+- It glides back in front of you if you turn or walk away, but never while you hold it. It hides while
+  the menu is open.
+- While nobody holds it, the left stick still steers.
+- **Virtual controllers:** the wheel is drawn over the room, so it would hide your real controllers. When a
+  controller comes within about 12 cm of the wheel's grab zone, a cartoon copy of it pops in on top of the real
+  one: cream body, violet face, pink A/X and grip, cyan B/Y, yellow stick and trigger. Its trigger, grip, stick
+  and buttons follow your fingers, and it brightens while it holds the wheel. It disappears again when you
+  move away. `SteeringWheel` → *Controllers Always* keeps them on the whole time you drive.
+
+**Sound and music.** All of the game's audio is original and synthesised from code by
+`tools/audio/make_game_audio.py`, in the same bright, toy-like style as the visuals.
+- **Music:** a relaxed, swung electric-piano loop plays in the menu ("Garage Lounge", 92 BPM). An upbeat
+  kart-racer synth-pop loop plays while you drive ("Tin Can Grand Prix", 128 BPM). They crossfade, and
+  each picks up where it left off.
+- **Karts:** every kart has a buzzy electric-motor sound whose pitch follows its speed, and tyres that
+  squeal in fast turns. It goes "bonk" with a squash wobble when it hits a wall or another robot while
+  still driving. It pops when it appears, and blips when the cameras lose or find a real robot. These
+  sounds come from where the kart is.
+- **Feedback:** menu ticks and swooshes; the wheel's grab, release and lock clicks; motors on (power-up)
+  and off (power-down); e-stop alarm; robot connected or lost; "not allowed" buzz; arena calibrated
+  (sparkle) or marker problem ("uh-oh"); a fanfare when a game starts; players joining or leaving.
+- **Settings → Sound** in the menu switches between *music + sfx*, *sfx only* and *muted*. The choice
+  is remembered.
+- **Changing the sounds:** edit the generator and run `python tools/audio/make_game_audio.py` (needs
+  `numpy`, `scipy`, `soundfile`). It rewrites `Assets/Game/Audio/Resources/ARRB/`.
 
 ---
 
@@ -495,11 +666,14 @@ details are in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
 |---|---|---|
 | Right trigger | W / ↑ / right trigger | Forward |
 | Left trigger | S / ↓ / left trigger | Reverse |
-| Left thumbstick X | A / D / ← / → / left stick | Steer |
+| **Grip** on the steering wheel + turn it | — | Steer (90° = full lock; springs back when released) |
+| Left thumbstick X (when the wheel isn't held) | A / D / ← / → / left stick | Steer |
 | **A** or **X** | E / gamepad South | Enable / disable motors |
 | **B** or **Y** | Space / gamepad East | **E‑STOP every robot** |
 | Left thumbstick click | Tab / Select | Release and switch to the next robot |
-| Right thumbstick click | C | Recalibrate the arena (look at the arena marker) |
+| Right thumbstick click (short) | C | Recalibrate the arena (look at the arena marker) |
+| Right thumbstick click, **hold 1 s** | F1 (Editor) | Developer mode: show / hide the debug panels |
+| Menu button (left) | M | Open / close the main menu |
 | — | H / J / L (Editor) | Multiplayer: host / join / leave the session |
 
 - **Arcade** scheme (set in the inspector): left stick Y is throttle and right stick X is steering.
@@ -574,19 +748,23 @@ cd firmware/robot; pio run
 | Symptom | Fix |
 |---|---|
 | `No robot found` from `drive_test.py` | Is the PC on the same subnet as the robot? Check the robot's serial monitor for its IP and use `--ip <ip>`. Allow Python through the Windows firewall. Make sure the router has no client/AP isolation. |
-| The robot's LED blinks white fast | It's not on Wi‑Fi: check `secrets.h`, that the network is 2.4 GHz, and the signal strength. |
 | `Claim refused` / status says *Refused* | Another app owns the robot. Close it, or wait 2 s after it stops sending. Click the left stick to try the next robot. |
 | The robot is claimed but won't move | Motors are disabled until you press **A** / **E**. If the status says **FAILSAFE**, drive commands aren't arriving (Wi‑Fi problem). |
 | The Quest app never finds robots | Add the `CHANGE_WIFI_MULTICAST_STATE` permission (step 8.6), check the Quest is on the same Wi‑Fi, or set **Manual Address** on the `RobotDriver`. |
 | The Editor finds the simulator but the Quest doesn't | Windows firewall: allow `python.exe` on private networks. Also check that the PC's network profile is *Private*. |
-| Wheel spins the wrong way or steering is mirrored | `INVERT_LEFT` / `INVERT_RIGHT` in `config.h`, then re-flash. |
-| Robot only moves at high speeds | Raise `MOTOR_MIN_DUTY` in `config.h`. |
-| Brown-outs or resets when the motors start | Use a battery that can supply the current, add a capacitor across VM/GND, and keep the ESP32 on a regulated supply. |
+| `epuck_bridge.py --probe` gets no answer | Robot off or out of range, wrong COM port (use the **Outgoing** one), or the selector isn't on the sercom position. The first connection can take a few seconds. |
+| Bridge shows `BT DOWN` | Bluetooth link lost: check the robot's battery and distance (~10 m). The robot disappears from the network until the link is back. |
+| e-puck drives but the hologram lags or drifts while hidden | **Ticks Per Meter** must be 7764 and **Wheel Base** 0.053 on `RobotTracker → Robots → Odometry`. |
 | Status label shows squares or no text | Import TMP Essentials (**Window → TextMeshPro → Import TMP Essential Resources**). |
 | Pink materials | **AR Robot Battle → Setup → Apply Quest Project Settings** (assigns the URP asset). |
 | Tracking panel says *Waiting for camera* | The camera permission wasn't granted, or setup is incomplete. Tick **Passthrough Camera Access** on OVRManager, run **Fix All**, reinstall, and accept the permission prompt. In the Editor, Quest Link must be active. |
 | Camera runs but `tags 0`, even when looking at a tag | Move closer (under about 2 m) and improve the lighting. Make sure the print isn't glossy and the white margin is visible. For range, lower **Quad Decimate** to 1.5 on `PassthroughTagTracker`. If tags *never* decode, toggle **Flip Vertically** on `PassthroughTagTracker`. |
+| A tag's outline floats in the wrong place, looks different in each eye, or is orange | The tag isn't lying flat where the tracker expects it. Tags must be **horizontal**: the arena marker flat on the play surface, robot tags on top of the robot at their **Tag Height** above that surface. A tag on an upright screen or wall is detected but projected onto the wrong plane, so it lands at the wrong depth and is rejected. |
 | Arena never finishes calibrating | Hold your head still and keep the whole arena marker in view. The console says if the samples are too noisy. |
+| Tag outline is orange and the panel says `rejected: size x… (tag not flat …)` | The tag is detected but isn't lying flat at the expected height (e.g. a tag on a screen). Its outline now sits on the real tag in both eyes, but it isn't used for tracking. Lay the tag flat. |
+| No main menu after start | Press the left controller's menu button. |
+| `Join a game` lists nothing | The other headset must be hosting, and both must be on the same Wi‑Fi subnet with no client isolation. |
+| No text panels on the controllers | The TextMeshPro font is missing. Re-run **AR Robot Battle → Quest → 1. Set Up Project + Dev Scene**, which imports TMP Essentials and assigns the font, then rebuild. |
 | Robot hologram is offset from the robot, or its outline is orange | **Tag Height** / **Tag Size** on `RobotTracker` don't match the physical robot (check *size err* on the panel), or the tag isn't flat. |
 | Hologram points the wrong way | The tag's FRONT arrow must face the robot's front. Otherwise set **Yaw Offset Degrees**. |
 | Hologram drifts ahead of or behind the robot while it's hidden | **Ticks Per Meter** is wrong. See [Odometry calibration](docs/TRACKING.md#odometry-calibration). |
@@ -607,4 +785,5 @@ cd firmware/robot; pio run
   ownership, pose fusion and replication, testing.
 - [docs/UNITY_SETUP.md](docs/UNITY_SETUP.md): Unity setup notes. Step 8 above is the complete
   version.
-- [firmware/robot/README.md](firmware/robot/README.md): firmware wiring and bring-up checklist.
+- [docs/EPUCK.md](docs/EPUCK.md): e-puck setup: pairing, selector, bridge, safety, checks.
+- [firmware/robot/README.md](firmware/robot/README.md): firmware for a DIY ESP32 robot (alternative to the e-puck).

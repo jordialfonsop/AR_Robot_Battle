@@ -19,7 +19,7 @@ corner pixels → world rays (PassthroughCameraAccess.ViewportPointToRay with th
 intersect the 4 rays with the tag's horizontal plane             TagGeometry.SolveOnHorizontalPlane
    │  tag 0 → arena calibration          tags 1, 2 → robots
    ▼                                      ▼
-ArenaFrame (origin, yaw, floor height)   tag → robot centre/heading → arena frame ─┐ camera fix
+ArenaFrame (origin, yaw, surface height)   tag → robot centre/heading → arena frame ─┐ camera fix
                                                                                     ▼
 robot telemetry (encoders, IMU yaw) → RobotOdometryIntegrator → odometry ──► RobotFusionFilter (EKF)
    (RobotLink, RobotOdometryFeeder)                                                 ▼
@@ -31,21 +31,25 @@ host, which runs the fusion for all robots ([MULTIPLAYER.md](MULTIPLAYER.md)).
 
 ### Why ray–plane instead of full 6-DoF tag pose
 
-Robots drive on the floor and each tag is taped **flat** at a known height. Intersecting the four
+Robots drive on a flat play surface (floor, table...) and each tag is taped **flat** at a known height above it. Intersecting the four
 corner rays with that plane gives position and heading directly. A full perspective solve on a
 small tag is much noisier, especially in distance and tilt. As a bonus, the tag's apparent size on
 the plane is a quality check:
 - If the measured size doesn't match the printed size, the tag height is wrong, the tag is tilted,
   or the detection is bad, and the sighting is rejected (`maxSizeError`).
 - The same relation, `points scale linearly with (cameraY − planeY)`, gives a closed-form estimate
-  of the plane height. Arena calibration uses it to correct the floor height.
+  of the plane height. Arena calibration uses it to *measure* the play surface: each marker sighting is solved
+  on a reference plane 1 m below the camera, and the marker's known size gives its true height (exact for a
+  flat tag). The median over 30 sightings is the surface. Nothing is assumed about the headset's floor.
+  Sightings tilted more than 25° (from the tag's full 3D pose) are rejected, as is a surface less than
+  15 cm below the headset.
 
 ### Coordinate frames
 
 | Frame | Definition |
 |---|---|
 | World | Unity world of the headset session. Use a **Floor Level** tracking origin, so y = 0 is roughly the floor. |
-| Arena | `ArenaFrame` transform. The origin is the arena marker's centre, on the floor. +Z is the marker's printed top edge ("FRONT" arrow); +X is to its right. Robot poses are `(x, z)` in metres and yaw in degrees, where 0 = +Z and positive is clockwise seen from above. |
+| Arena | `ArenaFrame` transform. The origin is the arena marker's centre, on the play surface (`ArenaFrame.SurfaceY`). +Z is the marker's printed top edge ("FRONT" arrow); +X is to its right. Robot poses are `(x, z)` in metres and yaw in degrees, where 0 = +Z and positive is clockwise seen from above. |
 | Tag corners | AprilTag order: 0 bottom-left, 1 bottom-right, 2 top-right, 3 top-left of the printed tag. Tag forward = top edge. |
 
 Everything downstream (holograms now, multiplayer and gameplay later) uses arena coordinates. When
@@ -53,18 +57,19 @@ the arena is re-anchored, for example with a shared spatial anchor in F3, nothin
 
 ## Physical setup
 
-1. **Print the tags** in [`docs/tags/`](tags), or regenerate them with **AR Robot Battle → Tracking
-   → Export Printable Tags (SVG)**:
+1. **Print the tags:** [`docs/tags/ARRB_tags_A4.pdf`](tags/ARRB_tags_A4.pdf) (A4; or the single SVGs in
+   [`docs/tags/`](tags)). Regenerate with **AR Robot Battle → Tracking → Export Printable Tag Sheet (A4 PDF)**:
    - Print them at **100 % / actual size**.
-   - Check the 100 mm ruler on the page and measure the black square: 120 mm for the arena marker,
-     70 mm for each robot tag.
+   - Check the 100 mm ruler on the page and measure the black square: 100 mm for the arena marker,
+     40 mm for each e-puck tag. The arena marker is 100 mm because the whole tag is 1.8 × its black
+     square, and 120 mm (216 mm overall) wouldn't fit across A4.
    - Use matte paper. Glossy paper and laminate cause glare that kills detection.
-2. **Arena marker (tag 0):** tape it flat on the floor, e.g. in the arena centre. Its FRONT arrow
+2. **Arena marker (tag 0):** tape it flat on the play surface (floor, table...), e.g. in the arena centre. Its FRONT arrow
    defines the arena's forward direction.
-3. **Robot tags (1 = Red, 2 = Blue):** tape each one flat on top of its robot, centred, with the
-   FRONT arrow pointing to the robot's front.
-   - Measure the height of the tag above the floor and set **Tag Height** for that robot on
-     `RobotTracker` (default 0.08 m).
+3. **Robot tags (1 = Red, 2 = Blue):** glue each on a stiff ~8 × 8 cm card and fix it flat on top of
+   its e-puck, centred, with the FRONT arrow pointing to the robot's front.
+   - Measure the height of the tag above the play surface and set **Tag Height** for that robot on
+     `RobotTracker` (default 0.055 m).
    - If the tag can't be centred, set **Tag Offset**.
 4. **Lighting:** an evenly lit room. The passthrough cameras struggle in dim light, where motion
    blur increases.
@@ -89,7 +94,7 @@ the arena is re-anchored, for example with a shared spatial anchor in F3, nothin
 
 1. Start the app and look at the arena marker from where you'll stand. Keep your head fairly still
    for about a second; the HUD shows `calibrating n/30`. When it's done, the arena bounds and a
-   forward arrow appear on the floor.
+   forward arrow appear on the play surface.
 2. Look at a robot: a ring and heading arrow in the robot's colour appear around it and follow it
    as you drive. The HUD shows its arena position, yaw, speed and size error.
 3. To **recalibrate**, click the **right thumbstick** (or press **C** in the Editor).
@@ -143,8 +148,8 @@ Set these per robot on `RobotTracker → Robots → Odometry`:
 
 | Setting | Default | How to get it |
 |---|---|---|
-| Ticks Per Meter | 3370 (simulator) | Encoder counts per wheel revolution ÷ (π × wheel diameter). An N20 motor with a 7‑pulse encoder (counted on one edge) and 1:100 gearbox on 34 mm wheels gives 700 / (π × 0.034) ≈ 6550. Or: drive 1 m straight and divide the encoder count by 1. |
-| Wheel Base | 0.10 m | Distance between the wheel contact points. Only used when there's no IMU. |
+| Ticks Per Meter | **7764** (e-puck) | Steps per wheel revolution ÷ (π × wheel diameter): e-puck 1000 / (π × 0.041) ≈ 7764. (DIY robot: N20 with a 7‑pulse encoder and 1:100 gearbox on 34 mm wheels ≈ 6550.) |
+| Wheel Base | **0.053 m** (e-puck) | Distance between the wheel contact points. Used for heading when there's no gyro, which is always the case on the e-puck v1. Its steppers barely slip, so the heading is good. |
 | Prefer IMU | on | Use the gyro for heading when the robot reports one. |
 
 A wrong *Ticks Per Meter* shows up as the hologram running ahead of or behind the robot during
@@ -161,13 +166,14 @@ occlusion. The camera corrects it as soon as the robot is visible again.
 | Max Dead Reckon Seconds | `RobotTracker` | How long odometry alone may carry an unseen robot (default 6 s). |
 | Odometry | `RobotTracker → Robots` | Ticks per metre, wheel base, IMU. See [Odometry calibration](#odometry-calibration). |
 | Samples Needed / Max Position / Yaw Spread | `ArenaFrame` | Calibration strictness. |
-| Assumed Floor Y / Max Floor Correction | `ArenaFrame` | Starting floor height and how far calibration may correct it. |
+| Default Surface Y | `ArenaFrame` | Surface height before any arena is set (the headset floor). Only a starting guess. |
+| Max Marker Tilt | `RobotTracker` | Arena-marker sightings tilted more than this are rejected (25°). |
 
 ## Verified so far
 
 - EditMode tests (run them in the Test Runner) cover:
   - the ray–plane math
-  - the floor-height estimate
+  - the surface-height estimate
   - arena calibration
   - the fusion filter: odometry + delayed fixes, occlusion, out-of-order fixes from two headsets,
     hand-moved robots, camera-only robots

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Text;
+using ARRB.Audio;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.XR;
@@ -20,8 +21,9 @@ namespace ARRB.Robots
     /// Finds a robot, claims it and drives it with the Quest 3 Touch controllers
     /// (keyboard / gamepad also work, for testing in the Editor against tools/robot_sim.py).
     ///
-    /// Controls (Quest):  A or X = enable / disable motors · B or Y = E-STOP all robots
-    ///                    left stick click = switch to the next robot
+    /// Controls (Quest):  grab the virtual steering wheel (grips) and turn it to steer (<see cref="SteeringWheel"/>);
+    ///                    triggers = throttle · A or X = enable / disable motors · B or Y = E-STOP all robots
+    ///                    left stick click = switch to the next robot (left stick X steers while the wheel isn't held)
     /// Keyboard:          W/S throttle · A/D steer · E enable · Space E-STOP · Tab next robot
     /// </summary>
     [DisallowMultipleComponent]
@@ -88,6 +90,7 @@ namespace ARRB.Robots
         void OnDisable()
         {
             foreach (var a in AllActions()) a.Disable();
+            ReleaseVirtual();
             DropLink();
             _discovery?.Dispose();
             _discovery = null;
@@ -104,10 +107,53 @@ namespace ARRB.Robots
 
         void SafeStop()
         {
+            _virtualEnabled = false;
             if (Link == null) return;
             Link.SetDrive(0, 0);
             Link.Enabled = false;
         }
+
+        /// <summary>True while a robot (real or virtual) is being driven by this player.</summary>
+        public bool HasRobot => Link != null || _virtualRobot >= 0;
+        /// <summary>The robot you drive (real or virtual), or -1.</summary>
+        public int RobotId => Link != null ? Link.RobotId : _virtualRobot;
+        public bool IsVirtual => VirtualRobotsBridge.IsActive;
+
+        /// <summary>What the player needs to know about their robot (for the drive HUD).</summary>
+        public enum DriveState { Searching, WaitingForHost, Connecting, Taken, Lost, MotorsOff, Driving, SafetyStop }
+
+        public DriveState State
+        {
+            get
+            {
+                if (IsVirtual)
+                {
+                    if (_virtualRobot < 0) return _awaitingGrant >= 0 ? DriveState.WaitingForHost : DriveState.Searching;
+                    if (VirtualRobotsBridge.Current.TryGetStatus((byte)_virtualRobot, out var vs))
+                    {
+                        if (vs.Failsafe) return DriveState.SafetyStop;
+                        return vs.Enabled ? DriveState.Driving : DriveState.MotorsOff;
+                    }
+                    return _virtualEnabled ? DriveState.Driving : DriveState.MotorsOff;
+                }
+                if (Link == null) return _awaitingGrant >= 0 ? DriveState.WaitingForHost : DriveState.Searching;
+                if (_awaitingGrant == Link.RobotId) return DriveState.WaitingForHost;
+                switch (Link.State)
+                {
+                    case RobotLinkState.Claiming: return DriveState.Connecting;
+                    case RobotLinkState.Refused: return DriveState.Taken;
+                    case RobotLinkState.Lost: return DriveState.Lost;
+                }
+                if (Link.TryGetTelemetry(out var t, out _))
+                {
+                    if (t.Failsafe) return DriveState.SafetyStop;
+                    return t.Enabled ? DriveState.Driving : DriveState.MotorsOff;
+                }
+                return DriveState.Connecting;
+            }
+        }
+
+        bool Pressed(InputAction a) => a.WasPressedThisFrame() && !InputFocus.BlocksGameInput;
 
         // ------------------------------------------------------------ main loop
         void Update()
@@ -119,22 +165,32 @@ namespace ARRB.Robots
             }
 
             _awaitingGrant = -1;
+            if (VirtualRobotsBridge.IsActive)
+            {
+                if (Link != null) DropLink();
+                UpdateVirtual();
+                StatusText = BuildVirtualStatus();
+                return;
+            }
+            if (_virtualRobot >= 0) ReleaseVirtual();
+
             if (Link == null) TryConnect();
             bool sessionAllowsMotors = ApplyClaimGate();
 
-            if (_nextRobot.WasPressedThisFrame()) SwitchToNextRobot();
-            if (_estop.WasPressedThisFrame()) EStop();
+            if (Pressed(_nextRobot)) SwitchToNextRobot();
+            if (Pressed(_estop)) EStop();
 
             if (Link != null)
             {
-                if (_toggleEnable.WasPressedThisFrame())
+                if (Pressed(_toggleEnable))
                 {
                     if (Link.State == RobotLinkState.Owned && sessionAllowsMotors)
                     {
                         Link.Enabled = !Link.Enabled;
                         Pulse(Link.Enabled ? 0.6f : 0.3f, Link.Enabled ? 0.12f : 0.06f);
+                        GameAudio.Play(Link.Enabled ? Sfx.MotorsOn : Sfx.MotorsOff);
                     }
-                    else Pulse(0.2f, 0.03f);
+                    else { Pulse(0.2f, 0.03f); GameAudio.Play(Sfx.Denied); }
                 }
 
                 ReadDriveInput(out float throttle, out float steer);
@@ -166,6 +222,7 @@ namespace ARRB.Robots
                     _skipRobotId = Link.RobotId;
                     DropLink(releaseGate: false);
                     Pulse(0.8f, 0.2f);
+                    GameAudio.Play(Sfx.Denied);
                     return false;
                 case RobotClaimDecision.Pending:
                     gate.Request(Link.RobotId);
@@ -257,6 +314,7 @@ namespace ARRB.Robots
             preferredRobotId = 0;
             _skipRobotId = current;
             Pulse(0.3f, 0.05f);
+            GameAudio.Play(Sfx.NextRobot);
         }
 
         void EStop()
@@ -269,12 +327,110 @@ namespace ARRB.Robots
                 tmp.SendEstop();
             }
             Pulse(1f, 0.4f);
+            GameAudio.Play(Sfx.EStop);
             Debug.LogWarning("[ARRB] E-STOP sent");
+        }
+
+        // ------------------------------------------------------------ virtual robots (simulated by the host)
+        int _virtualRobot = -1;
+        bool _virtualEnabled;
+
+        void UpdateVirtual()
+        {
+            var v = VirtualRobotsBridge.Current;
+            RobotClaimGate.TryGetActive(out var gate);
+
+            if (_virtualRobot < 0)
+            {
+                foreach (byte id in v.RobotIds)
+                {
+                    if (id == _skipRobotId) continue;
+                    if (preferredRobotId > 0 && id != preferredRobotId) continue;
+                    var d = gate != null ? gate.Query(id) : RobotClaimDecision.Granted;
+                    if (d == RobotClaimDecision.Denied) continue;
+                    if (d == RobotClaimDecision.Pending) { gate.Request(id); _awaitingGrant = id; break; }
+                    _virtualRobot = id;
+                    _virtualEnabled = false;
+                    Pulse(0.5f, 0.15f);
+                    GameAudio.Play(Sfx.RobotConnected);
+                    Debug.Log($"[ARRB] Driving virtual robot {id}");
+                    break;
+                }
+                if (_virtualRobot < 0 && _awaitingGrant < 0 && _skipRobotId >= 0) _skipRobotId = -1;
+            }
+            else if (gate != null)
+            {
+                var d = gate.Query((byte)_virtualRobot);
+                if (d == RobotClaimDecision.Denied) { _skipRobotId = _virtualRobot; _virtualRobot = -1; Pulse(0.8f, 0.2f); GameAudio.Play(Sfx.Denied); }
+                else if (d == RobotClaimDecision.Pending) { gate.Request((byte)_virtualRobot); _awaitingGrant = _virtualRobot; }
+            }
+
+            if (Pressed(_estop)) { v.EstopAll(); _virtualEnabled = false; Pulse(1f, 0.4f); GameAudio.Play(Sfx.EStop); }
+            if (_virtualRobot < 0) return;
+            byte robot = (byte)_virtualRobot;
+            if (Pressed(_nextRobot))
+            {
+                ReleaseVirtual();
+                _skipRobotId = robot;
+                preferredRobotId = 0;
+                Pulse(0.3f, 0.05f);
+                GameAudio.Play(Sfx.NextRobot);
+                return;
+            }
+
+            bool granted = gate == null || gate.Query(robot) == RobotClaimDecision.Granted;
+            bool allowed = granted && (gate == null || gate.MotorsAllowed(robot));
+            if (!allowed) _virtualEnabled = false;
+            if (Pressed(_toggleEnable))
+            {
+                if (allowed)
+                {
+                    _virtualEnabled = !_virtualEnabled;
+                    Pulse(_virtualEnabled ? 0.6f : 0.3f, 0.1f);
+                    GameAudio.Play(_virtualEnabled ? Sfx.MotorsOn : Sfx.MotorsOff);
+                }
+                else { Pulse(0.2f, 0.03f); GameAudio.Play(Sfx.Denied); }
+            }
+
+            ReadDriveInput(out float throttle, out float steer);
+            Throttle = throttle;
+            Steer = steer;
+            if (granted) v.Drive(robot, throttle, steer, _virtualEnabled, speedCapPct);
+        }
+
+        void ReleaseVirtual()
+        {
+            if (_virtualRobot >= 0 && RobotClaimGate.TryGetActive(out var gate)) gate.Release((byte)_virtualRobot);
+            _virtualRobot = -1;
+            _virtualEnabled = false;
+        }
+
+        string BuildVirtualStatus()
+        {
+            var sb = new StringBuilder(256);
+            sb.Append("<color=#88CCFF>VIRTUAL ROBOTS</color>\n");
+            if (_virtualRobot < 0)
+            {
+                sb.Append(_awaitingGrant >= 0 ? $"Waiting for the host to grant robot #{_awaitingGrant}..." : "No free robot");
+                return sb.ToString();
+            }
+            sb.Append($"<b>Robot #{_virtualRobot}</b>");
+            if (VirtualRobotsBridge.Current.TryGetStatus((byte)_virtualRobot, out var s))
+            {
+                string motor = !s.Enabled ? "<color=#AAAAAA>DISABLED (press A)</color>"
+                    : s.Failsafe ? "<color=#FF8800>FAILSAFE</color>"
+                    : "<color=#44FF44>ENABLED</color>";
+                sb.Append($"  {motor}\nout L {s.LeftOut,4} R {s.RightOut,4}");
+            }
+            sb.Append($"\ncmd thr {Throttle:+0.00;-0.00} steer {Steer:+0.00;-0.00}");
+            sb.Append("\nA: enable  B: e-stop  L-stick click: next robot");
+            return sb.ToString();
         }
 
         // ------------------------------------------------------------ input
         void ReadDriveInput(out float throttle, out float steer)
         {
+            if (InputFocus.BlocksGameInput) { throttle = steer = 0; return; }
             float t, s;
             if (scheme == DriveScheme.Triggers)
             {
@@ -288,6 +444,8 @@ namespace ARRB.Robots
             }
             t = Shape(t) + _kbThrottle.ReadValue<float>() * 0.6f;
             s = Shape(s) + _kbSteer.ReadValue<float>() * 0.6f;
+            // Holding the virtual steering wheel replaces the stick (linear: the wheel angle is the steering).
+            if (SteeringWheel.IsHeld) s = SteeringWheel.Steer;
             throttle = Mathf.Clamp(t, -1f, 1f);
             steer = Mathf.Clamp(s * steerScale, -1f, 1f);
         }
@@ -364,12 +522,12 @@ namespace ARRB.Robots
             if (st != _lastState)
             {
                 Debug.Log($"[ARRB] Robot {Link.RobotId}: {_lastState} -> {st}");
-                if (st == RobotLinkState.Owned) Pulse(0.5f, 0.15f);
-                else if (st == RobotLinkState.Lost) Pulse(1f, 0.3f);
+                if (st == RobotLinkState.Owned) { Pulse(0.5f, 0.15f); GameAudio.Play(Sfx.RobotConnected); }
+                else if (st == RobotLinkState.Lost) { Pulse(1f, 0.3f); GameAudio.Play(Sfx.RobotLost); }
                 _lastState = st;
             }
             bool failsafe = Link.TryGetTelemetry(out var t, out _) && t.Failsafe;
-            if (failsafe && !_lastFailsafe) Pulse(0.8f, 0.1f);
+            if (failsafe && !_lastFailsafe) { Pulse(0.8f, 0.1f); GameAudio.Play(Sfx.Failsafe); }
             _lastFailsafe = failsafe;
         }
 

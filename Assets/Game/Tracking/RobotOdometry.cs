@@ -25,7 +25,11 @@ namespace ARRB.Tracking
         public float WheelBase;
         public bool PreferImu;
 
-        public static OdometryConfig Default => new OdometryConfig { TicksPerMeter = 3370f, WheelBase = 0.10f, PreferImu = true };
+        /// <summary>e-puck v1: 1000 steps per wheel turn, 41 mm wheels, 53 mm axle, no gyro.</summary>
+        public static OdometryConfig Epuck => new OdometryConfig { TicksPerMeter = 7764f, WheelBase = 0.053f, PreferImu = false };
+        /// <summary>The original DIY ESP32 robot (N20 encoders, MPU-6050).</summary>
+        public static OdometryConfig DiyRobot => new OdometryConfig { TicksPerMeter = 3370f, WheelBase = 0.10f, PreferImu = true };
+        public static OdometryConfig Default => Epuck;
     }
 
     /// <summary>

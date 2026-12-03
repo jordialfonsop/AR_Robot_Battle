@@ -10,7 +10,11 @@
         "Oculus.VR",
         "Oculus.VR.Editor",
         "Unity.Netcode.Runtime",
-        "ARRB.NetSmoke"
+        "ARRB.NetSmoke",
+        "Unity.XR.Management",
+        "Unity.XR.Management.Editor",
+        "Unity.XR.OpenXR",
+        "Meta.XR.EnvironmentDepth"
     ],
     "includePlatforms": [
         "Editor"

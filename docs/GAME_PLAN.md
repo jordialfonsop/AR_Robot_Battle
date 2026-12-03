@@ -56,6 +56,10 @@ Lobby ─► Setup ─► Ready check ─► Countdown (3‑2‑1) ─► Match 
 
 ### 2.1 Hardware (per robot)
 
+> **Update:** the project now uses **e-puck v1** robots. They have Bluetooth only, so a laptop bridge
+> (`tools/epuck_bridge.py`) presents them on the network with this same protocol; see
+> [EPUCK.md](EPUCK.md). The DIY ESP32 robot below remains a supported alternative.
+
 | Part | Suggestion | Why |
 |---|---|---|
 | MCU | **Arduino Nano ESP32** (or any ESP32 board / Arduino UNO R4 WiFi) | Built-in Wi‑Fi + BLE, programmable from the Arduino IDE / PlatformIO |

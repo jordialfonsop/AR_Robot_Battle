@@ -63,7 +63,7 @@ namespace ARRB.Tests.NetSmoke
         void Start()
         {
             _start = Time.realtimeSinceStartup;
-            arena.Apply(new ArenaCalibrationResult { Origin = Vector3.zero, YawDegrees = 0, FloorY = 0, Samples = 1 });
+            arena.Apply(new ArenaCalibrationResult { Origin = Vector3.zero, YawDegrees = 0, SurfaceY = 0, Samples = 1 });
         }
 
         static Vector2 Robot1At(double serverTime)
@@ -90,7 +90,7 @@ namespace ARRB.Tests.NetSmoke
                 if (Time.realtimeSinceStartup >= _nextSighting)
                 {
                     _nextSighting = Time.realtimeSinceStartup + 0.05f;
-                    InjectRobot2Sighting(new Vector3(-0.2f, 0.08f, 0.25f), 30f);
+                    InjectRobot2Sighting(new Vector3(-0.2f, 0.055f, 0.25f), 30f);
                 }
                 if (tracker.TryGetRobot(1, out var s) && s.HasPose && s.FromRemote)
                 {
@@ -122,7 +122,7 @@ namespace ARRB.Tests.NetSmoke
         {
             var cam = PinholeCamera.FromFov(1280, 960, 80f, new Pose(new Vector3(0f, 1.3f, -0.7f), Quaternion.Euler(55f, 0f, 0f)));
             Vector3 f = TagGeometry.ForwardFromYaw(yaw), r = new Vector3(f.z, 0, -f.x);
-            float h = 0.035f;
+            float h = 0.02f;   // half of the 40 mm e-puck tag
             Vector3[] c = { center - r * h - f * h, center + r * h - f * h, center + r * h + f * h, center - r * h + f * h };
             var s = new TagSighting
             {

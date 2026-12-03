@@ -29,6 +29,8 @@ def main() -> None:
     ap.add_argument("--beacon-port", type=int, nargs="+", default=[p.BEACON_PORT],
                     help="beacon destination port(s); several for multiple apps on one PC")
     ap.add_argument("--local-only", action="store_true", help="send beacons only to 127.0.0.1")
+    ap.add_argument("--geometry", choices=["epuck", "diy"], default="epuck",
+                    help="robot to simulate: e-puck v1 (default) or the DIY ESP32 robot")
     ap.add_argument("-q", "--quiet", action="store_true")
     args = ap.parse_args()
 
@@ -37,7 +39,8 @@ def main() -> None:
     for i in range(args.robots):
         rid, name, color = PRESETS[i]
         sims.append(SimRobot(rid, name, color, cmd_port=args.port + 2 * i, beacon_port=args.beacon_port,
-                             beacon_targets=targets, verbose=not args.quiet).start())
+                             beacon_targets=targets, geometry=args.geometry,
+                             verbose=not args.quiet).start())
         print(f"sim robot {rid} '{name}' listening on UDP {args.port + 2 * i}")
 
     try:

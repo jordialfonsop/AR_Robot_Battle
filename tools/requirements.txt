@@ -1,0 +1,3 @@
+# Only needed for the e-puck bridge (tools/epuck_bridge.py). The simulator, drive tool and tests use
+# the Python standard library only.
+pyserial>=3.5

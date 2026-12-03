@@ -112,7 +112,7 @@ namespace ARRB.Tests
             Assert.IsTrue(_arena.IsCalibrated);
             Assert.IsTrue(_arena.IsFollowingAnchor);
             Assert.AreEqual(v + 1, _arena.CalibrationVersion);
-            Assert.AreEqual(0.02f, _arena.FloorY, 1e-5f);
+            Assert.AreEqual(0.02f, _arena.SurfaceY, 1e-5f);
             Assert.AreEqual(30f, _arenaGo.transform.eulerAngles.y, 0.01f);
             Assert.AreEqual(0f, _arenaGo.transform.eulerAngles.x, 0.01f);
 
@@ -170,7 +170,7 @@ namespace ARRB.Tests
         public void LocalSightingsRaiseObservedEvent()
         {
             var cam = TrackingTestUtil.PlayerCamera();
-            var rays = TrackingTestUtil.Rays(cam, TrackingTestUtil.Corners(new Vector3(0.1f, 0.08f, 0.3f), 20f, 0.07f));
+            var rays = TrackingTestUtil.Rays(cam, TrackingTestUtil.Corners(new Vector3(0.1f, 0.055f, 0.3f), 20f, 0.04f));
             var sightings = new List<TagSighting>
             {
                 new TagSighting { TagId = 1, R0 = rays[0], R1 = rays[1], R2 = rays[2], R3 = rays[3], CaptureTime = TrackingClock.Now },

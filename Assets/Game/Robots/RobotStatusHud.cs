@@ -3,7 +3,10 @@ using UnityEngine;
 
 namespace ARRB.Robots
 {
-    /// <summary>Shows <see cref="RobotDriver.StatusText"/> on a world-space TextMeshPro label.</summary>
+    /// <summary>
+    /// Developer panel: shows <see cref="RobotDriver.StatusText"/> (link, telemetry, encoders) on a world-space label
+    /// on the left controller. Hidden unless developer mode is on (<see cref="ARRB.UI.DebugPanels"/>).
+    /// </summary>
     [RequireComponent(typeof(TMP_Text))]
     public sealed class RobotStatusHud : MonoBehaviour
     {
@@ -18,7 +21,9 @@ namespace ARRB.Robots
 
         void LateUpdate()
         {
-            if (driver != null) _text.text = driver.StatusText;
+            bool on = ARRB.UI.DebugPanels.IsOn;
+            if (_text.enabled != on) _text.enabled = on;
+            if (on && driver != null) _text.text = driver.StatusText;
         }
     }
 }

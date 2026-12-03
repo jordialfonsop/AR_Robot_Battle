@@ -11,16 +11,16 @@ namespace ARRB.Tracking
         public int TagId = 1;
         public string Name = "Red";
         public Color Color = new Color(1f, 0.19f, 0.19f);
-        [Tooltip("Height of the tag surface above the floor (top plate height), metres.")]
-        public float TagHeight = 0.08f;
-        [Tooltip("Edge of the tag's black border square, metres (as printed).")]
-        public float TagSize = 0.07f;
+        [Tooltip("Height of the tag surface above the play surface, metres (e-puck v1 with a tag card on top: ~5.5 cm).")]
+        public float TagHeight = 0.055f;
+        [Tooltip("Edge of the tag's black border square, metres (as printed). 40 mm fits on an e-puck.")]
+        public float TagSize = 0.04f;
         [Tooltip("Tag centre relative to the robot centre, in the robot frame (x right, y forward), metres.")]
         public Vector2 TagOffset = Vector2.zero;
         [Tooltip("Added to the tag yaw to get the robot heading (0 if the tag's top edge faces the robot's front).")]
         public float YawOffsetDegrees;
-        [Tooltip("Robot footprint radius for visuals and (later) collision with virtual objects.")]
-        public float FootprintRadius = 0.08f;
+        [Tooltip("Robot footprint radius for visuals and (later) collision with virtual objects. e-puck: 3.7 cm.")]
+        public float FootprintRadius = 0.037f;
         [Tooltip("Wheel odometry: encoder ticks per metre, wheel base (m), and whether to trust the IMU for heading.")]
         public OdometryConfig Odometry = OdometryConfig.Default;
     }
@@ -39,7 +39,7 @@ namespace ARRB.Tracking
         public Vector2 ArenaPosition; // metres, arena frame (x right, y = arena +Z)
         public float ArenaYaw;        // degrees, 0 = arena +Z
         public Vector2 ArenaVelocity;
-        public Vector3 WorldPosition; // on the floor
+        public Vector3 WorldPosition; // on the play surface
         public float WorldYaw;
         public float SecondsSinceSeen;
         public float LastSizeError;   // |measured / known tag size - 1| of the last sighting
@@ -60,7 +60,7 @@ namespace ARRB.Tracking
         [Header("Arena marker")]
         [SerializeField] int arenaTagId;
         [Tooltip("Edge of the arena marker's black border square, metres (as printed).")]
-        [SerializeField] float arenaTagSize = 0.12f;
+        [SerializeField] float arenaTagSize = 0.10f;   // 100 mm: the largest that fits A4 (tag is 1.8x the square)
 
         [Header("Robots")]
         [SerializeField] List<RobotTagBinding> robots = new List<RobotTagBinding>
@@ -74,6 +74,8 @@ namespace ARRB.Tracking
         [SerializeField, Range(0.05f, 1f)] float maxSizeError = 0.3f;
         [Tooltip("Reject sightings whose corner quad is far from square (longest / shortest edge).")]
         [SerializeField, Range(1.05f, 3f)] float maxSquareness = 1.6f;
+        [Tooltip("Reject arena-marker sightings tilted more than this (degrees): the marker must lie flat.")]
+        [SerializeField, Range(5f, 45f)] float maxMarkerTilt = 25f;
         [Tooltip("How long odometry alone may carry a robot that no camera sees.")]
         [SerializeField] float maxDeadReckonSeconds = 6f;
 
@@ -116,6 +118,20 @@ namespace ARRB.Tracking
         readonly Dictionary<int, RobotState> _byRobot = new Dictionary<int, RobotState>();
         readonly Dictionary<int, (TagPlaneSolution, double, bool)> _lastSolutions = new Dictionary<int, (TagPlaneSolution, double, bool)>();
         readonly Dictionary<int, RemotePoseProvider> _remote = new Dictionary<int, RemotePoseProvider>();
+        readonly Dictionary<int, string> _lastVerdict = new Dictionary<int, string>();
+
+        /// <summary>Why the latest sighting of a tag was used or not (HUD / diagnostics).</summary>
+        public string GetTagVerdict(int tagId) => _lastVerdict.TryGetValue(tagId, out var v) ? v : "unknown tag id";
+
+        /// <summary>Printed size and a display name for a known tag id (arena marker or robot).</summary>
+        public bool TryGetTagInfo(int tagId, out float size, out string label)
+        {
+            if (tagId == arenaTagId) { size = arenaTagSize; label = "arena"; return true; }
+            foreach (var b in robots)
+                if (b.TagId == tagId) { size = b.TagSize; label = b.Name; return true; }
+            size = 0; label = null;
+            return false;
+        }
         bool _initialized;
         int _arenaVersion = -1;
 
@@ -171,10 +187,19 @@ namespace ARRB.Tracking
             {
                 if (s.TagId == arenaTagId)
                 {
-                    if (TagGeometry.SolveOnHorizontalPlane(s.R0, s.R1, s.R2, s.R3, arena.FloorY, arenaTagSize, out var a))
+                    // While calibrating, the marker defines the surface: solve it on a reference plane below the
+                    // camera (any will do, the calibrator measures the real height from the marker's size).
+                    // Otherwise solve it on the current surface to check the arena still lines up.
+                    float markerPlaneY = arena.IsCalibrating ? s.CameraPosition.y - 1f : arena.SurfaceY;
+                    if (TagGeometry.SolveOnHorizontalPlane(s.R0, s.R1, s.R2, s.R3, markerPlaneY, arenaTagSize, out var a))
                     {
-                        bool ok = a.Squareness <= maxSquareness;
+                        bool flat = !TagGeometry.TryGetTilt(s.R0, s.R1, s.R2, s.R3, arenaTagSize, out float tilt)
+                                    || tilt <= maxMarkerTilt;
+                        bool ok = a.Squareness <= maxSquareness && flat;
                         _lastSolutions[s.TagId] = (a, s.CaptureTime, ok);
+                        _lastVerdict[s.TagId] = ok ? (arena.IsCalibrating ? "calibrating" : "arena marker")
+                            : !flat ? $"rejected: tilted {tilt:F0}° - lay the marker flat on the play surface"
+                            : $"rejected: not square ({a.Squareness:F1}) - lay the marker flat on the play surface";
                         if (!ok) continue;
                         if (arena.IsCalibrating) arena.AddCalibrationSample(a, s.CameraPosition);
                         else if (arena.IsCalibrated)
@@ -191,12 +216,16 @@ namespace ARRB.Tracking
                 if (!_byTag.TryGetValue(s.TagId, out var st)) continue;
                 SyncArenaVersion();
                 var b = st.Binding;
-                float planeY = arena.FloorY + b.TagHeight;
+                float planeY = arena.SurfaceY + b.TagHeight;
                 if (!TagGeometry.SolveOnHorizontalPlane(s.R0, s.R1, s.R2, s.R3, planeY, b.TagSize, out var sol)) continue;
 
                 float sizeErr = Mathf.Abs(sol.SizeRatio - 1f);
                 bool accepted = sizeErr <= maxSizeError && sol.Squareness <= maxSquareness;
                 _lastSolutions[s.TagId] = (sol, s.CaptureTime, accepted);
+                _lastVerdict[s.TagId] = accepted ? "accepted"
+                    : sizeErr > maxSizeError
+                        ? $"rejected: size x{sol.SizeRatio:F1} on its plane (tag not flat at {b.TagHeight * 100:F0} cm?)"
+                        : $"rejected: not square ({sol.Squareness:F1}) - tag not flat?";
                 if (!accepted)
                 {
                     RejectedSightings++;

@@ -1,0 +1,345 @@
+using ARRB.Audio;
+using ARRB.Tracking;
+using ARRB.Visuals;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.XR;
+
+namespace ARRB.Robots
+{
+    /// <summary>
+    /// A cartoony low-poly steering wheel floating in front of you while you drive. Reach out, squeeze the grip
+    /// on either or both controllers near the rim, and turn it like a real wheel: the hands' angle around the hub
+    /// turns it, up to the lock (90°), which is full steering. Let go and it springs back to the centre. The triggers
+    /// still give throttle (right = forward, left = reverse) - index fingers on the triggers, middle fingers on the
+    /// grips.
+    ///
+    /// The wheel sits about 45 cm ahead and 30 cm below your eyes, tilted like a car's, and glides back in front of
+    /// you if you turn or walk away (never while you hold it). It shows only while you have a robot and the menu is
+    /// closed. Its hub takes your robot's team colour. It is never hidden by real-world occlusion (your own hands
+    /// would otherwise cut it). While nobody holds it, the thumbstick still steers (<see cref="RobotDriver"/>).
+    ///
+    /// Because the wheel is drawn over the room, it would hide your real controllers. So a cartoon copy of each
+    /// controller (<see cref="ControllerModel"/>) appears on it when it comes near the wheel or holds it.
+    /// </summary>
+    public sealed class SteeringWheel : MonoBehaviour
+    {
+        [SerializeField] RobotDriver driver;
+        [SerializeField] RobotTracker tracker;
+        [SerializeField] Material toonMaterial;
+
+        [Header("Placement")]
+        [SerializeField] float forward = 0.45f;
+        [SerializeField] float below = 0.30f;
+        [SerializeField, Range(0f, 60f)] float tilt = 30f;
+        [SerializeField] float followAngle = 45f;
+
+        [Header("Feel")]
+        [Tooltip("Wheel angle (degrees) that gives full steering; the wheel stops there.")]
+        [SerializeField] float lockDegrees = 90f;
+        [SerializeField] float radius = 0.17f;
+        [Tooltip("How far from the rim (metres) a grip still grabs it.")]
+        [SerializeField] float grabReach = 0.09f;
+        [SerializeField] float returnStiffness = 140f;
+        [SerializeField] float returnDamping = 15f;
+
+        [Header("Virtual controllers")]
+        [Tooltip("Show cartoon controllers over the real ones when they come this close to the grab zone (metres).")]
+        [SerializeField] float controllerShowReach = 0.12f;
+        [Tooltip("Show them the whole time the wheel is up, not just near it.")]
+        [SerializeField] bool controllersAlways = false;
+        [SerializeField] float controllerScale = 1.08f;
+
+        public const float DesignRadius = 0.17f;
+
+        /// <summary>True while at least one hand holds the wheel.</summary>
+        public static bool IsHeld => _instance != null && _instance.isActiveAndEnabled && _instance._held > 0;
+        /// <summary>-1 (full left) .. +1 (full right).</summary>
+        public static float Steer => _instance != null ? _instance._steer : 0f;
+
+        static SteeringWheel _instance;
+
+        static readonly int TintId = Shader.PropertyToID("_Tint");
+        static readonly int OcclusionStrengthId = Shader.PropertyToID("_OcclusionStrength");
+
+        sealed class Hand
+        {
+            public XRNode Node;
+            public string[] AnchorNames;
+            public Transform Anchor;
+            public InputAction Grip;
+            public bool Holding;
+            public float LastAngle;
+            public ControllerModel Model;
+        }
+
+        Hand _left, _right;
+        Transform _base, _wheel;
+        MeshRenderer _renderer;
+        MeshFilter _filter;
+        Material _material;
+        MaterialPropertyBlock _block;
+        float _angle, _velocity, _steer, _show;
+        int _held;
+        bool _placed, _following, _atLock;
+        int _hubRobot = -2;
+
+        void Awake()
+        {
+            _instance = this;
+            if (driver == null) driver = FindFirstObjectByType<RobotDriver>();
+            if (tracker == null) tracker = FindFirstObjectByType<RobotTracker>();
+            _left = MakeHand(XRNode.LeftHand, "{LeftHand}", "LeftControllerAnchor", "LeftHandAnchor");
+            _right = MakeHand(XRNode.RightHand, "{RightHand}", "RightControllerAnchor", "RightHandAnchor");
+            _block = new MaterialPropertyBlock();
+            Build();
+            _left.Model = new ControllerModel(true, _material, controllerScale);
+            _right.Model = new ControllerModel(false, _material, controllerScale);
+        }
+
+        static Hand MakeHand(XRNode node, string usage, params string[] anchors)
+        {
+            var grip = new InputAction(type: InputActionType.Button);
+            grip.AddBinding($"<XRController>{usage}/gripPressed");
+            return new Hand { Node = node, AnchorNames = anchors, Grip = grip };
+        }
+
+        void OnEnable() { _left.Grip.Enable(); _right.Grip.Enable(); }
+        void OnDisable() { _left.Grip.Disable(); _right.Grip.Disable(); Release(_left); Release(_right); }
+
+        void OnDestroy()
+        {
+            if (_instance == this) _instance = null;
+            _left.Grip.Dispose();
+            _right.Grip.Dispose();
+            _left.Model?.Dispose();
+            _right.Model?.Dispose();
+            if (_material != null) Destroy(_material);
+            if (_base != null) Destroy(_base.gameObject);
+        }
+
+        void Build()
+        {
+            _base = new GameObject("SteeringWheel").transform;
+            _wheel = new GameObject("Wheel").transform;
+            _wheel.SetParent(_base, false);
+            _filter = _wheel.gameObject.AddComponent<MeshFilter>();
+            _renderer = _wheel.gameObject.AddComponent<MeshRenderer>();
+            _renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            if (toonMaterial != null)
+            {
+                _material = new Material(toonMaterial) { name = "SteeringWheel (always on top of the room)" };
+                _material.SetFloat(OcclusionStrengthId, 0f);
+                _renderer.sharedMaterial = _material;
+            }
+            float s = radius / DesignRadius;
+            _wheel.localScale = Vector3.one * s;
+            _filter.sharedMesh = BuildMesh(LowPolyMesh.Hex(0x7FE7FF));
+            _base.gameObject.SetActive(false);
+        }
+
+        // ------------------------------------------------------------ mesh
+        static readonly Color32 Rim = LowPolyMesh.Hex(0x5B3FD6);
+        static readonly Color32 GripCol = LowPolyMesh.Hex(0xFF4F8B);
+        static readonly Color32 Marker = LowPolyMesh.Hex(0xFFD23F);
+        static readonly Color32 Spoke = LowPolyMesh.Hex(0xC9C3FF);
+        static readonly Color32 Dark = LowPolyMesh.Hex(0x2A2650);
+
+        /// <summary>
+        /// Wheel in design units (rim radius 0.17 m) in the local XY plane, facing the driver at local -Z, 12 o'clock
+        /// at +Y: violet rim with pink grips at 9 and 3 o'clock and a yellow top marker, three spokes, a hub in the
+        /// team colour with a yellow horn cap, and a short steering column going away from the driver.
+        /// </summary>
+        public static Mesh BuildMesh(Color32 hub)
+        {
+            var m = new LowPolyMesh();
+            const int segments = 24;
+            m.Torus(Vector3.zero, Quaternion.identity, DesignRadius, 0.021f, segments, 6, i =>
+            {
+                float deg = (i + 0.5f) * 360f / segments;
+                if (deg < 15f || deg > 345f) return Marker;                         // 12 o'clock
+                if (Mathf.Abs(deg - 90f) < 35f || Mathf.Abs(deg - 270f) < 35f) return GripCol;
+                return Rim;
+            });
+            // Spokes: 3, 9 and 6 o'clock.
+            float len = DesignRadius - 0.045f;
+            m.Box(new Vector3(0.045f + len * 0.5f, 0, 0.004f), new Vector3(len, 0.026f, 0.014f), Spoke);
+            m.Box(new Vector3(-0.045f - len * 0.5f, 0, 0.004f), new Vector3(len, 0.026f, 0.014f), Spoke);
+            m.Box(new Vector3(0, -0.045f - len * 0.5f, 0.004f), new Vector3(0.026f, len, 0.014f), Spoke);
+            // Hub (team colour) with a horn cap facing the driver, and the steering column behind.
+            var axisZ = Quaternion.Euler(90f, 0, 0);
+            m.Prism(new Vector3(0, 0, 0.004f), axisZ, 0.052f, 0.034f, 8, hub, hub);
+            m.Prism(new Vector3(0, 0, -0.016f), axisZ, 0.030f, 0.012f, 8, Marker, Marker);
+            m.Prism(new Vector3(0, 0, 0.07f), axisZ, 0.018f, 0.11f, 6, Dark, Dark);
+            return m.ToMesh("SteeringWheel");
+        }
+
+        // ------------------------------------------------------------ update
+        void LateUpdate()
+        {
+            float dt = Mathf.Max(Time.unscaledDeltaTime, 1e-4f);
+            bool want = driver != null && driver.HasRobot && !InputFocus.BlocksGameInput && Camera.main != null;
+            _show = Mathf.MoveTowards(_show, want ? 1f : 0f, dt * 5f);
+            if (_show <= 0f)
+            {
+                if (_base.gameObject.activeSelf) { _base.gameObject.SetActive(false); Release(_left); Release(_right); _placed = false; }
+                _angle = _velocity = _steer = 0f;
+                TickControllers(false, dt);
+                return;
+            }
+            if (!_base.gameObject.activeSelf) _base.gameObject.SetActive(true);
+
+            Follow(Camera.main.transform);
+            UpdateHand(_left);
+            UpdateHand(_right);
+            _held = (_left.Holding ? 1 : 0) + (_right.Holding ? 1 : 0);
+
+            if (_held == 0)
+            {
+                // Spring back to the centre (slightly underdamped: a cartoon wobble).
+                _velocity += (-returnStiffness * _angle - returnDamping * _velocity) * dt;
+                _angle += _velocity * dt;
+            }
+            else _velocity = 0f;
+            _angle = Mathf.Clamp(_angle, -lockDegrees, lockDegrees);
+            bool atLock = _held > 0 && Mathf.Abs(_angle) >= lockDegrees - 0.5f;
+            if (atLock && !_atLock) { Haptic(0.35f, 0.06f); GameAudio.Play(Sfx.WheelLock, 0.8f); }
+            _atLock = atLock;
+            _steer = Mathf.Clamp(_angle / lockDegrees, -1f, 1f);
+
+            // Clockwise (to the right) as the driver sees it = negative rotation about the wheel's Z.
+            _wheel.localRotation = Quaternion.Euler(0, 0, -_angle);
+            float pop = 1f + Mathf.Sin(_show * Mathf.PI) * 0.12f;                    // pop in / out
+            _base.localScale = Vector3.one * Mathf.Max(0.001f, _show * pop);
+
+            UpdateLook();
+            TickControllers(want, dt);
+        }
+
+        void TickControllers(bool wheelUp, float dt)
+        {
+            TickController(_left, UnityEngine.InputSystem.XR.XRController.leftHand, wheelUp, dt);
+            TickController(_right, UnityEngine.InputSystem.XR.XRController.rightHand, wheelUp, dt);
+        }
+
+        void TickController(Hand h, UnityEngine.InputSystem.XR.XRController device, bool wheelUp, float dt)
+        {
+            if (h.Model == null) return;
+            if (h.Anchor != null) h.Model.Attach(h.Anchor);
+            bool want = wheelUp && h.Anchor != null && device != null && device.added
+                        && (h.Holding || controllersAlways || NearRim(h, controllerShowReach));
+            h.Model.Tick(want, h.Holding, dt);
+        }
+
+        void Follow(Transform head)
+        {
+            Vector3 fwd = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+            if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.ProjectOnPlane(head.up, Vector3.up);
+            if (fwd.sqrMagnitude < 1e-4f) return;
+            fwd.Normalize();
+            Vector3 targetPos = head.position + fwd * forward + Vector3.down * below;
+            Quaternion targetRot = Quaternion.LookRotation(fwd) * Quaternion.Euler(tilt, 0, 0);
+            if (!_placed) { _base.SetPositionAndRotation(targetPos, targetRot); _placed = true; return; }
+            if (_held > 0) { _following = false; return; }   // never move it out of your hands
+
+            Vector3 toWheel = Vector3.ProjectOnPlane(_base.position - head.position, Vector3.up);
+            float angle = toWheel.sqrMagnitude > 1e-4f ? Vector3.Angle(fwd, toWheel) : 180f;
+            float drift = Vector3.Distance(_base.position, targetPos);
+            if (!_following && (angle > followAngle || drift > 0.25f)) _following = true;
+            if (_following)
+            {
+                float k = 1f - Mathf.Exp(-Time.unscaledDeltaTime * 5f);
+                _base.SetPositionAndRotation(Vector3.Lerp(_base.position, targetPos, k), Quaternion.Slerp(_base.rotation, targetRot, k));
+                if (drift < 0.01f) _following = false;
+            }
+        }
+
+        void UpdateHand(Hand h)
+        {
+            if (h.Anchor == null)
+                foreach (var n in h.AnchorNames)
+                {
+                    var go = GameObject.Find(n);
+                    if (go != null) { h.Anchor = go.transform; break; }
+                }
+            if (h.Anchor == null) return;
+
+            // Hand position in the (non-rotating) wheel frame, scaled to metres.
+            Vector3 p = _base.InverseTransformPoint(h.Anchor.position) * _base.lossyScale.x;
+            float r = new Vector2(p.x, p.y).magnitude;
+            float handAngle = Mathf.Atan2(p.x, p.y) * Mathf.Rad2Deg;                // clockwise from 12 o'clock
+            bool inReach = Mathf.Abs(p.z) < 0.12f && r > radius * 0.35f && r < radius + grabReach;
+
+            if (!h.Holding && h.Grip.WasPressedThisFrame() && inReach)
+            {
+                h.Holding = true;
+                h.LastAngle = handAngle;
+                Haptic(h.Node, 0.5f, 0.05f);
+                GameAudio.Play(Sfx.WheelGrab, 1f, Random.Range(0.95f, 1.05f));
+            }
+            if (h.Holding && (!h.Grip.IsPressed() || r > radius + 0.25f || Mathf.Abs(p.z) > 0.3f))
+            {
+                Release(h);
+                return;
+            }
+            if (!h.Holding) return;
+
+            // Two hands: each contributes half of its turn, so the wheel follows their average.
+            float delta = Mathf.DeltaAngle(h.LastAngle, handAngle);
+            h.LastAngle = handAngle;
+            if (r > radius * 0.2f) _angle += delta / Mathf.Max(1, (_left.Holding ? 1 : 0) + (_right.Holding ? 1 : 0));
+        }
+
+        void Release(Hand h)
+        {
+            if (h == null || !h.Holding) return;
+            h.Holding = false;
+            Haptic(h.Node, 0.2f, 0.03f);
+            if (isActiveAndEnabled) GameAudio.Play(Sfx.WheelRelease);
+        }
+
+        void UpdateLook()
+        {
+            if (_renderer == null) return;
+            // Hub takes the team colour of the robot you drive.
+            int robot = driver != null ? driver.RobotId : -1;
+            if (robot != _hubRobot)
+            {
+                _hubRobot = robot;
+                Color32 hub = LowPolyMesh.Hex(0x7FE7FF);
+                if (tracker != null)
+                    foreach (var b in tracker.Bindings)
+                        if (b.RobotId == robot) { hub = b.Color; break; }
+                var old = _filter.sharedMesh;
+                _filter.sharedMesh = BuildMesh(hub);
+                if (old != null) Destroy(old);
+            }
+            // Brighten while held, a little when a hand is close enough to grab.
+            bool near = NearRim(_left, 0f) || NearRim(_right, 0f);
+            float glow = _held > 0 ? 1.25f : near ? 1.12f : 1f;
+            _block.SetColor(TintId, new Color(glow, glow, glow, 1f));
+            _renderer.SetPropertyBlock(_block);
+        }
+
+        /// <summary>Within grab range of the rim, widened by <paramref name="extra"/> metres in every direction.</summary>
+        bool NearRim(Hand h, float extra)
+        {
+            if (h.Anchor == null || !_base.gameObject.activeSelf) return false;
+            Vector3 p = _base.InverseTransformPoint(h.Anchor.position) * _base.lossyScale.x;
+            float r = new Vector2(p.x, p.y).magnitude;
+            return Mathf.Abs(p.z) < 0.12f + extra && r > radius * 0.35f - extra && r < radius + grabReach + extra;
+        }
+
+        void Haptic(float amplitude, float duration)
+        {
+            if (_left.Holding) Haptic(_left.Node, amplitude, duration);
+            if (_right.Holding) Haptic(_right.Node, amplitude, duration);
+        }
+
+        static void Haptic(XRNode node, float amplitude, float duration)
+        {
+            var device = InputDevices.GetDeviceAtXRNode(node);
+            if (device.isValid) device.SendHapticImpulse(0u, amplitude, duration);
+        }
+    }
+}

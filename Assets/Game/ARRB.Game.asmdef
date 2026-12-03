@@ -8,7 +8,10 @@
         "meta.xr.mrutilitykit",
         "Oculus.VR",
         "Unity.Netcode.Runtime",
-        "Unity.Networking.Transport"
+        "Unity.Networking.Transport",
+        "Meta.XR.EnvironmentDepth",
+        "Unity.RenderPipelines.Universal.Runtime",
+        "Unity.RenderPipelines.Core.Runtime"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

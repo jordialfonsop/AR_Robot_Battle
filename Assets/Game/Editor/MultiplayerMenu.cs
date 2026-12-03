@@ -42,6 +42,7 @@ namespace ARRB.EditorTools
             Undo.RegisterCreatedObjectUndo(sessionGo, "Add Multiplayer");
             sessionGo.AddComponent<NetworkObject>();
             sessionGo.AddComponent<NetSessionState>();
+            sessionGo.AddComponent<VirtualRobotSimulator>();
             var sync = sessionGo.AddComponent<ArenaAnchorSync>();
             var arena = Object.FindFirstObjectByType<ArenaFrame>();
             if (arena != null) SetRef(sync, "arena", arena);

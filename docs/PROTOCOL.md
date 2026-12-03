@@ -5,8 +5,9 @@ Implementations — keep all three in sync when changing anything here:
 
 | Side | File |
 |---|---|
-| Robot firmware (ESP32) | `firmware/robot/src/protocol.h`, `firmware/robot/src/main.cpp` |
-| Python tools / simulator | `tools/arrb/protocol.py`, `tools/arrb/sim.py` |
+| e-puck bridge (the project's robots) | `tools/arrb/robot_base.py` (robot side) + `tools/arrb/epuck.py` |
+| Python tools / simulator | `tools/arrb/protocol.py`, `tools/arrb/robot_base.py`, `tools/arrb/sim.py` |
+| DIY robot firmware (ESP32, optional) | `firmware/robot/src/protocol.h`, `firmware/robot/src/main.cpp` |
 | Unity app | `Assets/Game/Robots/RobotProtocol.cs` |
 
 ## Ports
