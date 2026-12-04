@@ -84,7 +84,10 @@ namespace ARRB.Networking
             }
         }
 
-        /// <summary>Without a calibrated arena, put one on the headset floor 1.2 m in front of the host (move it with Arena > Place by hand).</summary>
+        /// <summary>
+        /// Without a calibrated arena, put a stand-in on the headset floor 1.2 m in front of the host. The marker search
+        /// keeps running: look at the marker and the arena moves onto it (or use Arena > Place by hand).
+        /// </summary>
         void EnsureArena()
         {
             if (arena.IsCalibrated) return;
@@ -93,13 +96,8 @@ namespace ARRB.Networking
             Vector3 fwd = head != null ? Vector3.ProjectOnPlane(head.forward, Vector3.up) : Vector3.forward;
             if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
             fwd.Normalize();
-            Vector3 origin = pos + fwd * 1.2f;
-            origin.y = arena.SurfaceY;
-            arena.Apply(new ArenaCalibrationResult
-            {
-                Origin = origin, YawDegrees = TagGeometry.YawFromForward(fwd), SurfaceY = arena.SurfaceY, Samples = 0,
-            });
-            Debug.Log("[ARRB] Virtual robots: placed a default arena 1.2 m in front of you (menu > Arena > Place by hand to change it).");
+            arena.PlaceProvisional(pos + fwd * 1.2f, TagGeometry.YawFromForward(fwd));
+            Debug.Log("[ARRB] Virtual robots: placed a stand-in arena 1.2 m in front of you; still looking for the arena marker.");
         }
 
         void Spawn()

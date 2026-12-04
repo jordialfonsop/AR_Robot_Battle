@@ -1,8 +1,10 @@
 // Real-world occlusion for the game's shaders, from the Quest 3 Depth API (EnvironmentDepthManager).
 //
 // Per pixel: compare the virtual point's depth with the room's depth map (3x3 taps for smooth edges).
-// A real point hides the virtual one when it is more than _ARRB_OccTolerance in front of it - no distance bias,
-// so a kart driving behind a box on the arena disappears behind it, and one driving in front stays visible.
+// A real point hides the virtual one when it is more than the tolerance in front of it, so a kart driving behind a
+// box on the arena disappears behind it, and one driving in front stays visible. The Quest's depth map gets noisier
+// with distance (a few cm at 2 m), so the tolerance, the fade and the surface margin all grow with distance:
+// otherwise the arena floor flickers wherever the noisy real floor pokes "in front" of it.
 // Two kinds of real points are ignored, because they must never hide game visuals:
 //   - the play surface itself (and anything below it): each depth sample is lifted back to a 3D point along the
 //     view ray; if it lies within _ARRB_SurfaceMargin of the arena surface (or under it) it's "the table";
@@ -19,13 +21,14 @@ float _ARRB_SurfaceValid;      // 1 when an arena is set
 float _ARRB_SurfaceMargin;     // metres above the surface still counted as surface (depth noise)
 float _ARRB_OccTolerance;      // metres the real point must be in front before it starts hiding
 float _ARRB_OccSoftness;       // metres over which hiding fades in
+float _ARRB_OccNoisePerMetre;  // extra tolerance / fade / surface margin per metre of distance (depth noise)
 float4 _ARRB_Robots[4];        // xyz = robot centre on the surface (world), w = radius (0 = unused)
 
 #define ARRB_MAX_ROBOTS 4
 
-bool ARRB_IgnoreEnvironmentPoint(float3 p)
+bool ARRB_IgnoreEnvironmentPoint(float3 p, float dist)
 {
-    if (_ARRB_SurfaceValid > 0.5 && p.y < _ARRB_SurfaceY + _ARRB_SurfaceMargin) return true;
+    if (_ARRB_SurfaceValid > 0.5 && p.y < _ARRB_SurfaceY + _ARRB_SurfaceMargin + _ARRB_OccNoisePerMetre * dist) return true;
     [unroll] for (int r = 0; r < ARRB_MAX_ROBOTS; r++)
     {
         float4 rb = _ARRB_Robots[r];
@@ -46,7 +49,9 @@ float ARRB_EnvironmentVisibility(float3 positionWS)
     float3 cam = GetCameraPositionWS();
     float3 ray = positionWS - cam;
     float2 texel = _EnvironmentDepthTexture_TexelSize.xy;
-    float softness = max(_ARRB_OccSoftness, 1e-3);
+    float noise = _ARRB_OccNoisePerMetre * virtualDepth;
+    float tolerance = _ARRB_OccTolerance + noise;
+    float softness = max(_ARRB_OccSoftness + noise, 1e-3);
 
     float visible = 0.0;
     [unroll] for (int i = -1; i <= 1; i++)
@@ -55,8 +60,8 @@ float ARRB_EnvironmentVisibility(float3 positionWS)
         float envDepth = SampleEnvironmentDepthLinear(uv + float2(i, j) * texel);
         float3 envPoint = cam + ray * (envDepth / max(virtualDepth, 1e-4));   // same view ray, real depth
         float inFront = virtualDepth - envDepth;                               // > 0: the real point is closer
-        float hidden = ARRB_IgnoreEnvironmentPoint(envPoint) ? 0.0
-                     : saturate((inFront - _ARRB_OccTolerance) / softness);
+        float hidden = ARRB_IgnoreEnvironmentPoint(envPoint, envDepth) ? 0.0
+                     : saturate((inFront - tolerance) / softness);
         visible += 1.0 - hidden;
     }
     return visible / 9.0;

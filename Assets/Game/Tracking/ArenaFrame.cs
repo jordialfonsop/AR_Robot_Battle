@@ -14,6 +14,14 @@ namespace ARRB.Tracking
     /// Calibration: look at the arena marker lying flat on the play surface; after enough consistent samples the
     /// frame snaps to it, including its height (measured from the marker's printed size).
     /// Recalibrate with the right thumbstick click (Quest) or C (keyboard).
+    ///
+    /// Live tracking: once calibrated, every sighting of the marker keeps updating the arena. Move the marker
+    /// and the arena glides after it in real time (median of the last few sightings, so it doesn't jitter);
+    /// when it comes to rest the new pose is committed (<see cref="Calibrated"/>, the host re-shares its anchor).
+    ///
+    /// Floor guard: with a floor-level tracking origin the headset knows where its floor is. A surface measured
+    /// below it, or within a few centimetres above it, is put exactly on it: a slightly off-scale print would
+    /// otherwise sink the arena under the floor, where the real floor hides the karts (real-world occlusion).
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class ArenaFrame : MonoBehaviour
@@ -28,6 +36,21 @@ namespace ARRB.Tracking
         [SerializeField] float maxPositionSpread = 0.02f;
         [SerializeField] float maxYawSpread = 3f;
 
+        [Header("Live tracking")]
+        [Tooltip("Keep following the arena marker after calibration: move the marker and the arena follows.")]
+        [SerializeField] bool followMarker = true;
+        [SerializeField, Range(1, 15)] int liveSamples = 6;
+        [SerializeField] float liveWindowSeconds = 0.4f;
+        [Tooltip("The arena starts following when the marker is this far from it (metres / degrees). Below that it is noise.")]
+        [SerializeField] float moveThreshold = 0.02f;
+        [SerializeField] float turnThreshold = 3f;
+        [SerializeField] float followRate = 14f;
+
+        [Header("Floor guard")]
+        [SerializeField] bool floorGuard = true;
+        [Tooltip("Surfaces measured less than this above the headset's floor (or anywhere below it) go on the floor.")]
+        [SerializeField] float floorSnap = 0.08f;
+
         [Header("Visuals")]
         [Tooltip("Play area, metres. 1 x 1 m suits e-pucks (12.9 cm/s).")]
         [SerializeField] Vector2 arenaSize = new Vector2(1f, 1f);
@@ -37,6 +60,11 @@ namespace ARRB.Tracking
 
         public bool IsCalibrated { get; private set; }
         public bool IsCalibrating { get; private set; }
+        /// <summary>
+        /// The arena is a stand-in (put in front of you so virtual karts can drive before the marker was seen): the
+        /// marker search keeps running and the first good marker calibration replaces it.
+        /// </summary>
+        public bool IsProvisional { get; private set; }
         public int SampleCount => _calibrator.Count;
         public int SamplesNeeded => samplesNeeded;
         /// <summary>Height of the play surface in world space (floor, table...).</summary>
@@ -50,6 +78,10 @@ namespace ARRB.Tracking
         public int CalibrationVersion { get; private set; }
         /// <summary>True while the arena pose is driven by a spatial anchor (see <see cref="FollowAnchor"/>).</summary>
         public bool IsFollowingAnchor => _anchor != null;
+        /// <summary>True while the arena is gliding after a marker that is being moved.</summary>
+        public bool IsFollowingMarker => _liveMoving;
+        /// <summary>When the marker was last seen and used for live tracking (unscaled time; -1 = never).</summary>
+        public float LastLiveSightingTime { get; private set; } = -1f;
 
         Transform _anchor;
         public Vector2 Size => arenaSize;
@@ -58,6 +90,15 @@ namespace ARRB.Tracking
         public event Action Calibrated;
 
         readonly ArenaCalibrator _calibrator = new ArenaCalibrator();
+        readonly ArenaCalibrator _live = new ArenaCalibrator();
+        readonly System.Collections.Generic.List<(float time, TagPlaneSolution s, Vector3 cam)> _liveWindow =
+            new System.Collections.Generic.List<(float, TagPlaneSolution, Vector3)>();
+        bool _hasLiveTarget, _liveMoving;
+        bool _markerDriven = true;   // false after "place by hand": then the marker lying elsewhere doesn't pull the arena
+        ArenaCalibrationResult _liveTarget;
+        Vector3 _moveStartPos;
+        float _moveStartYaw, _restSince = -1f;
+        Transform _trackingSpace;
         InputAction _recalibrate;
         float _recalibratePressedAt = -1f;
         GameObject _visuals;
@@ -92,15 +133,33 @@ namespace ARRB.Tracking
                 }
             }
             if (_anchor != null) SnapToAnchor();
+            StepLive(Time.unscaledDeltaTime);
         }
 
         /// <summary>Start (re)calibrating from the arena marker. Stops following any anchor.</summary>
         public void BeginCalibration()
         {
             _calibrator.Clear();
+            _markerDriven = true;
+            _liveWindow.Clear();
+            _hasLiveTarget = _liveMoving = false;
             CalibrationProblem = null;
             IsCalibrating = true;
             _anchor = null;
+        }
+
+        /// <summary>
+        /// Puts a stand-in arena at <paramref name="origin"/> (on the current surface guess) without giving up on the
+        /// marker: calibration keeps listening, and as soon as the marker is seen and measured the arena moves onto it.
+        /// </summary>
+        public void PlaceProvisional(Vector3 origin, float yawDegrees)
+        {
+            origin.y = SurfaceY;
+            Apply(new ArenaCalibrationResult { Origin = origin, YawDegrees = yawDegrees, SurfaceY = SurfaceY, Samples = 0 });
+            IsProvisional = true;
+            _markerDriven = true;
+            _calibrator.Clear();
+            IsCalibrating = true;   // keep looking for the marker
         }
 
         /// <summary>
@@ -112,6 +171,7 @@ namespace ARRB.Tracking
         {
             _anchor = anchor;
             IsCalibrating = false;
+            IsProvisional = false;
             SnapToAnchor();
             IsCalibrated = true;
             CalibrationVersion++;
@@ -165,6 +225,16 @@ namespace ARRB.Tracking
         public void Apply(ArenaCalibrationResult r)
         {
             _anchor = null;   // a new pose replaces any anchor we were following (the host re-shares a new one)
+            IsProvisional = false;
+            float guarded = GuardedSurface(r.SurfaceY);
+            if (!Mathf.Approximately(guarded, r.SurfaceY))
+                Debug.Log($"[ARRB] Arena surface {r.SurfaceY:F3} m put on the headset floor at {guarded:F3} m " +
+                          $"({(guarded - r.SurfaceY) * 100f:+0.0;-0.0} cm)");
+            r.SurfaceY = guarded;
+            r.Origin.y = guarded;
+            _liveWindow.Clear();
+            _hasLiveTarget = _liveMoving = false;
+            _markerDriven = r.Samples > 0;
             transform.SetPositionAndRotation(r.Origin, Quaternion.Euler(0, r.YawDegrees, 0));
             SurfaceY = r.SurfaceY;
             SurfaceFromMarker = r.SurfaceFromMarker || r.Samples > 0;
@@ -180,6 +250,96 @@ namespace ARRB.Tracking
                       $"spread {r.PositionSpread * 1000f:F1} mm / {r.YawSpread:F2}° from {r.Samples} samples");
             Calibrated?.Invoke();
         }
+
+        // ------------------------------------------------------------ live marker tracking
+        /// <summary>Feed an arena-marker sighting (solved on any plane below the camera) after calibration.</summary>
+        public void AddLiveSample(in TagPlaneSolution solution, Vector3 cameraPosition)
+        {
+            if (!followMarker || !IsCalibrated || IsCalibrating || !_markerDriven) return;
+            float now = Time.unscaledTime;
+            LastLiveSightingTime = now;
+            _liveWindow.Add((now, solution, cameraPosition));
+            while (_liveWindow.Count > liveSamples || (_liveWindow.Count > 0 && now - _liveWindow[0].time > liveWindowSeconds))
+                _liveWindow.RemoveAt(0);
+            if (_liveWindow.Count < Mathf.Min(3, liveSamples)) return;
+            _live.Clear();
+            foreach (var w in _liveWindow) _live.Add(w.s, w.cam);
+            if (!_live.TryCompute(out var r, out _)) return;
+            r.SurfaceY = GuardedSurface(r.SurfaceY);
+            r.Origin.y = r.SurfaceY;
+            _liveTarget = r;
+            _hasLiveTarget = true;
+        }
+
+        /// <summary>Moves the arena towards the live marker pose (every frame; public for tests).</summary>
+        public void StepLive(float dt)
+        {
+            if (!_hasLiveTarget || !IsCalibrated || IsCalibrating) return;
+            Vector3 pos = new Vector3(transform.position.x, SurfaceY, transform.position.z);
+            float yaw = transform.eulerAngles.y;
+            float dPos = Vector3.Distance(pos, _liveTarget.Origin);
+            float dYaw = Mathf.Abs(TagGeometry.WrapDegrees(_liveTarget.YawDegrees - yaw));
+            bool seenRecently = Time.unscaledTime - LastLiveSightingTime < 0.6f;
+
+            if (!_liveMoving)
+            {
+                if (!seenRecently || (dPos < moveThreshold && dYaw < turnThreshold)) return;
+                _liveMoving = true;
+                _anchor = null;   // the marker is the truth now; the host re-shares an anchor once it rests
+                _moveStartPos = pos;
+                _moveStartYaw = yaw;
+                _restSince = -1f;
+                Debug.Log($"[ARRB] Arena marker moved ({dPos * 100f:F1} cm, {dYaw:F1}°): following it");
+            }
+
+            float k = 1f - Mathf.Exp(-dt * followRate);
+            Vector3 p = Vector3.Lerp(pos, _liveTarget.Origin, k);
+            float y = yaw + TagGeometry.WrapDegrees(_liveTarget.YawDegrees - yaw) * k;
+            transform.SetPositionAndRotation(p, Quaternion.Euler(0, y, 0));
+            SurfaceY = p.y;
+
+            // At rest (or out of sight): commit the new pose once.
+            bool still = dPos < 0.004f && dYaw < 0.6f;
+            if (still && _restSince < 0f) _restSince = Time.unscaledTime;
+            if (!still) _restSince = -1f;
+            if (!seenRecently || (_restSince >= 0f && Time.unscaledTime - _restSince > 0.8f))
+            {
+                _liveMoving = false;
+                float moved = Vector3.Distance(_moveStartPos, p);
+                float turned = Mathf.Abs(TagGeometry.WrapDegrees(y - _moveStartYaw));
+                LastCalibration = new ArenaCalibrationResult
+                {
+                    Origin = p, YawDegrees = y, SurfaceY = p.y, SurfaceFromMarker = true, Samples = _liveWindow.Count,
+                };
+                SurfaceFromMarker = true;
+                CalibrationVersion++;
+                Debug.Log($"[ARRB] Arena marker at rest: moved {moved * 100f:F1} cm, turned {turned:F1}°, surface {p.y:F3} m");
+                Calibrated?.Invoke();
+            }
+        }
+
+        // ------------------------------------------------------------ floor guard
+        /// <summary>World height of the headset's floor, when the tracking origin is at floor level.</summary>
+        public bool TryGetFloorY(out float y)
+        {
+            y = 0f;
+            var rig = OVRManager.instance;
+            if (rig == null || rig.trackingOriginType != OVRManager.TrackingOrigin.FloorLevel) return false;
+            if (_trackingSpace == null)
+            {
+                var cam = FindFirstObjectByType<OVRCameraRig>();
+                if (cam != null) _trackingSpace = cam.trackingSpace;
+            }
+            y = _trackingSpace != null ? _trackingSpace.position.y : 0f;
+            return true;
+        }
+
+        float GuardedSurface(float surfaceY) =>
+            floorGuard && TryGetFloorY(out float floor) ? GuardSurface(surfaceY, floor, floorSnap) : surfaceY;
+
+        /// <summary>A surface below the floor, or within <paramref name="snap"/> above it, is the floor.</summary>
+        public static float GuardSurface(float surfaceY, float floorY, float snap) =>
+            surfaceY < floorY + snap ? floorY : surfaceY;
 
         // ------------------------------------------------------------ conversions
         public Vector2 WorldToArena(Vector3 world)

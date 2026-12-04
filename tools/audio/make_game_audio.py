@@ -482,6 +482,28 @@ def sfx():
     s["tracking_lost"] = osc(sweep(720, 240, d) * (1 + 0.03 * np.sin(2 * np.pi * 18 * t)), d, "tri") * decay(d, 0.12), -10
     d = 0.18
     s["tracking_found"] = osc(sweep(300, 820, 0.1), d, "tri") * decay(d, 0.07), -11
+    # --- race start and shifter (no rng here: the sounds above and the loops below stay byte-identical)
+    d = 0.32
+    s["countdown_tick"] = (blip(81, d, "square", tau=0.16, pw=0.5, cut=4200)
+                           + 0.35 * blip(93, d, "sine", tau=0.08)), -6
+    d = 0.9
+    go = sum(blip(m, d, "saw", tau=0.35, cut=5200) for m in (81, 85, 88, 93)) * 0.5
+    go += osc(sweep(220, 880, 0.12), d) * decay(d, 0.05) * 0.6
+    thump = osc(sweep(150, 45, 0.18), 0.18) * decay(0.18, 0.07)
+    s["countdown_go"] = seq([(0, thump), (0, go)], 1.0), -3
+    d = 0.11
+    clunk = osc(sweep(300, 110, d), d) * decay(d, 0.03)
+    s["gear_shift"] = seq([(0, clunk), (0, blip(76, 0.03, "square", tau=0.006, cut=2500) * 0.6)], d), -8
+    # --- ignition key: ratchet clicks, a starter crank and a rev (on); a click and a spin-down (off)
+    click = blip(98, 0.025, "square", tau=0.004, cut=6000)
+    d = 0.4
+    crank = lp(osc(sweep(52, 68, d), d, "saw"), 900) * (0.55 + 0.45 * osc(11.0, d, "square")) * decay(d, 0.5, 0.01)
+    d2 = 0.45
+    rev = lp(osc(sweep(80, 230, d2), d2, "saw"), 1800) * decay(d2, 0.22, 0.03)
+    s["key_on"] = seq([(0, click), (0.05, click * 0.8), (0.1, crank * 0.7), (0.45, rev)], 0.95), -5
+    d = 0.32
+    spin = lp(osc(sweep(170, 48, d), d, "saw"), 1200) * decay(d, 0.12, 0.005)
+    s["key_off"] = seq([(0, click), (0.02, spin * 0.8)], d + 0.03), -8
     return s
 
 

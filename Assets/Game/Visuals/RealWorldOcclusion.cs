@@ -20,17 +20,21 @@ namespace ARRB.Visuals
         [SerializeField] OcclusionShadersMode mode = OcclusionShadersMode.HardOcclusion;
         [SerializeField] ArenaFrame arena;
         [Tooltip("A real point must be this much closer than the virtual one before it starts hiding it (metres).")]
-        [SerializeField] float tolerance = 0.01f;
+        [SerializeField] float tolerance = 0.02f;
         [Tooltip("Hiding fades in over this depth difference (metres): smooth, stable edges.")]
-        [SerializeField] float softness = 0.02f;
-        [Tooltip("Real points up to this high above the arena surface count as the surface (depth noise), metres.")]
-        [SerializeField] float surfaceMargin = 0.02f;
+        [SerializeField] float softness = 0.03f;
+        [Tooltip("Real points up to this high above the arena surface count as the surface (depth noise and a few cm of " +
+                 "error in the arena height), metres.")]
+        [SerializeField] float surfaceMargin = 0.05f;
+        [Tooltip("The depth map's noise grows with distance: tolerance, fade and surface margin grow by this much per metre.")]
+        [SerializeField] float noisePerMetre = 0.02f;
 
         static readonly int SurfaceYId = Shader.PropertyToID("_ARRB_SurfaceY");
         static readonly int SurfaceValidId = Shader.PropertyToID("_ARRB_SurfaceValid");
         static readonly int SurfaceMarginId = Shader.PropertyToID("_ARRB_SurfaceMargin");
         static readonly int ToleranceId = Shader.PropertyToID("_ARRB_OccTolerance");
         static readonly int SoftnessId = Shader.PropertyToID("_ARRB_OccSoftness");
+        static readonly int NoiseId = Shader.PropertyToID("_ARRB_OccNoisePerMetre");
 
         public static RealWorldOcclusion Instance { get; private set; }
 
@@ -74,6 +78,7 @@ namespace ARRB.Visuals
             Shader.SetGlobalFloat(SurfaceMarginId, surfaceMargin);
             Shader.SetGlobalFloat(ToleranceId, tolerance);
             Shader.SetGlobalFloat(SoftnessId, softness);
+            Shader.SetGlobalFloat(NoiseId, noisePerMetre);
 
             if (!_loggedAvailable && IsDepthAvailable)
             {

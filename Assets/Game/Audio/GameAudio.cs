@@ -17,6 +17,7 @@ namespace ARRB.Audio
         ArenaCalibrated, ArenaProblem,
         SessionStart, PlayerJoin, PlayerLeave,
         KartBump, KartSpawn, TrackingLost, TrackingFound,
+        CountdownTick, CountdownGo, GearShift, KeyOn, KeyOff,
     }
 
     public enum SoundMode { MusicAndEffects, EffectsOnly, Muted }
@@ -234,7 +235,8 @@ namespace ARRB.Audio
 
         // ------------------------------------------------------------ music
         /// <summary>True while someone is at the wheel (racing music); otherwise the relaxed menu loop.</summary>
-        bool Driving => driver != null && driver.HasRobot && !InputFocus.MenuOpen;
+        bool Driving => driver != null && driver.HasRobot && !InputFocus.MenuOpen
+                        && (!Match.TryGetActive(out var m) || m.Phase != MatchPhase.Lobby);   // lobby: still the relaxed loop
 
         void UpdateMusic(float dt)
         {

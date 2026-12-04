@@ -312,8 +312,12 @@ namespace ARRB.UI
             if (InGame)
             {
                 Add(Row("Resume", "Back to the race.", UiPalette.Mint), Close);
+                var match = NetSessionState.Instance;
+                if (IsHost && match != null && match.IsSpawned && match.Phase != MatchPhase.Lobby)
+                    Add(Row("Back to lobby", "Stop the race: everyone's robot stops, and the next start needs everyone ready again.",
+                        UiPalette.Yellow), () => { match.ResetToLobby(); Close(); });
                 if (IsHost) Add(Row("Arena", "Where the arena goes, and how big it is.", UiPalette.Mint), () => GoTo(Page.Arena));
-                Add(Row("Settings", "Sound and real-world occlusion.", UiPalette.Lavender), () => GoTo(Page.Settings));
+                Add(Row("Settings", "Sound, occlusion and controls.", UiPalette.Lavender), () => GoTo(Page.Settings));
                 if (DebugPanels.IsOn) Add(Row("Developer", "Developer tools (hold the right stick click to hide).", UiPalette.Orange), () => GoTo(Page.Developer));
                 Add(Row("Leave game", "Leave this game and go back to the menu.", UiPalette.Pink, danger: true), () => session?.Leave());
                 return;
@@ -328,7 +332,7 @@ namespace ARRB.UI
             Add(Row("Host a game", "Start a game that other headsets on this Wi-Fi can join.", UiPalette.Pink), () => GoTo(Page.Host));
             Add(Row("Join a game", "Find games on this Wi-Fi.", UiPalette.Cyan), () => { session?.StartBrowsing(); GoTo(Page.Join); });
             Add(Row("Arena", "Where the arena goes, and how big it is.", UiPalette.Mint), () => GoTo(Page.Arena));
-            Add(Row("Settings", "Sound and real-world occlusion.", UiPalette.Lavender), () => GoTo(Page.Settings));
+            Add(Row("Settings", "Sound, occlusion and controls.", UiPalette.Lavender), () => GoTo(Page.Settings));
             if (DebugPanels.IsOn) Add(Row("Developer", "Developer tools (hold the right stick click to hide).", UiPalette.Orange), () => GoTo(Page.Developer));
         }
 
@@ -394,6 +398,10 @@ namespace ARRB.UI
                 Add(Row("Occlusion", "Real-world occlusion: real objects and your hands hide the karts behind them.",
                     UiPalette.Cyan, on ? "on" : "off"), () => occlusion.SetOn(!on));
             }
+            bool swapped = SteeringWheel.SwapSides;
+            Add(Row("Controls", "Which side of the wheel the ignition key and the gear lever go.",
+                UiPalette.Pink, swapped ? "lever left · key right" : "key left · lever right"),
+                () => SteeringWheel.SwapSides = !swapped);
             AddBack();
         }
 
@@ -444,13 +452,26 @@ namespace ARRB.UI
             if (_page == Page.Join && session != null && session.IsBrowsing)
                 where = session.Sessions.Count == 0 ? "Looking for games on this Wi-Fi" + Dots() : "Games on this Wi-Fi";
             else if (Busy) where = "Connecting" + Dots();
-            else if (IsHost) where = $"Hosting · {players} player{(players == 1 ? "" : "s")} · {robots}";
-            else if (InGame) where = $"{players} player{(players == 1 ? "" : "s")} · {robots}";
+            else if (IsHost) where = $"Hosting · {players} player{(players == 1 ? "" : "s")} · {robots}{PhaseText(state)}";
+            else if (InGame) where = $"{players} player{(players == 1 ? "" : "s")} · {robots}{PhaseText(state)}";
             else where = "Not in a game";
-            string arenaText = arena == null ? "" : arena.IsCalibrated
+            string arenaText = arena == null ? "" : arena.IsProvisional
+                ? $"<color={UiPalette.YellowHex}>Arena in front of you · look at the marker to place it</color>"
+                : arena.IsCalibrated
                 ? $"Arena {arena.Size.x:0.0#} × {arena.Size.y:0.0#} m"
                 : $"<color={UiPalette.OrangeHex}>Arena not set yet</color>";
             return arenaText.Length > 0 ? $"{where}  ·  {arenaText}" : where;
+        }
+
+        static string PhaseText(NetSessionState s)
+        {
+            if (s == null || !s.IsSpawned) return "";
+            return s.Phase switch
+            {
+                MatchPhase.Lobby => $" · lobby {s.ReadyCount}/{Math.Max(1, s.PlayerCount)} ready",
+                MatchPhase.Countdown => " · starting",
+                _ => " · racing",
+            };
         }
 
         static string Dots() => new string('.', 1 + (int)(Time.unscaledTime * 2f) % 3);

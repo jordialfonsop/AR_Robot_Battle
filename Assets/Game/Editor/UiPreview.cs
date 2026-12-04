@@ -102,6 +102,18 @@ namespace ARRB.EditorTools
 
             RenderControllers(cam, toon, dir);
 
+            // Race countdown: "3" and "GO!".
+            foreach (var (beat, file) in new[] { (3, "countdown_3.png"), (0, "countdown_go.png") })
+            {
+                var cdGo = new GameObject("Countdown");
+                cdGo.transform.SetPositionAndRotation(new Vector3(0, -0.02f, 0.85f), Quaternion.identity);
+                var cd = cdGo.AddComponent<CountdownView>();
+                cd.Init(toon);
+                cd.ShowPreview(beat);
+                Capture(cam, Path.Combine(dir, file));
+                UnityEngine.Object.DestroyImmediate(cdGo);
+            }
+
             Debug.Log($"[ARRB] UI previews written to {Path.GetFullPath(dir)}");
         }
 
@@ -127,10 +139,53 @@ namespace ARRB.EditorTools
                 c.Animate(0.6f, 1f, Vector2.zero, false, false, false);
                 models.Add(c);
             }
+            // The gear lever beside it, in D, as SteeringWheel places it (offset in the level frame).
+            var shifter = new ARRB.Robots.GearShifter(mat);
+            shifter.Root.SetParent(wheelRoot, false);
+            shifter.Root.localPosition = Quaternion.Euler(-30f, 0, 0) * new Vector3(0.30f, -0.12f, 0.03f);
+            shifter.Root.localRotation = Quaternion.Euler(-30f, 0, 0);
+            shifter.Set(ARRB.Robots.Gear.Drive, feedback: false);
+            for (int i = 0; i < 20; i++) shifter.Tick(0.05f);
+            // The ignition on the other side, turned on.
+            var ignition = new ARRB.Robots.IgnitionKey(mat);
+            ignition.Root.SetParent(wheelRoot, false);
+            ignition.Root.localPosition = Quaternion.Euler(-30f, 0, 0) * new Vector3(-0.29f, -0.05f, 0.06f);
+            ignition.Root.localRotation = Quaternion.Euler(-30f, 0, 0) * Quaternion.Euler(25f, -25f, 0);
+            ignition.Set(true);
+            for (int i = 0; i < 20; i++) ignition.Tick(0.05f);
+            float fov0 = cam.fieldOfView;
+            cam.fieldOfView = fov0 * 1.35f;   // wide enough for the key and the lever
             Capture(cam, Path.Combine(dir, "wheel_controllers.png"));
+            cam.fieldOfView = fov0;
+            shifter.Dispose();
+            ignition.Dispose();
+
             foreach (var c in models) c.Dispose();
             UnityEngine.Object.DestroyImmediate(wheelRoot.gameObject);
             models.Clear();
+
+            // Close-up of the ignition, off and on.
+            foreach (var (on, file) in new[] { (false, "ignition_off.png"), (true, "ignition_on.png"), (false, "ignition_hint.png") })
+            {
+                var k = new ARRB.Robots.IgnitionKey(mat);
+                k.Root.SetPositionAndRotation(new Vector3(0, -0.01f, 0.26f), Quaternion.Euler(20f, 0, 0));
+                k.Set(on);
+                k.Hint = file == "ignition_hint.png";
+                for (int i = 0; i < 20; i++) k.Tick(0.05f);
+                Capture(cam, Path.Combine(dir, file));
+                k.Dispose();
+            }
+
+            // Close-up of the lever from the driver's seat, one shot per gear.
+            foreach (var (gear, file) in new[] { (ARRB.Robots.Gear.Reverse, "shifter_r.png"), (ARRB.Robots.Gear.Drive, "shifter_d.png") })
+            {
+                var s = new ARRB.Robots.GearShifter(mat);
+                s.Root.SetPositionAndRotation(new Vector3(0, -0.11f, 0.26f), Quaternion.Euler(0, -20f, 0));
+                s.Set(gear, feedback: false);
+                for (int i = 0; i < 20; i++) s.Tick(0.05f);
+                Capture(cam, Path.Combine(dir, file));
+                s.Dispose();
+            }
 
             // Fit: Meta's model | ours | both at the same pose (Meta's parts poking out = ours doesn't cover them).
             var meta = AssetDatabase.LoadAssetAtPath<GameObject>(

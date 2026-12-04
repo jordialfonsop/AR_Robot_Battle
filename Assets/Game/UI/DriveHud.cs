@@ -7,9 +7,10 @@ namespace ARRB.UI
 {
     /// <summary>
     /// The player-facing driving badge: a small chunky pill floating above the steering wheel that says what
-    /// you need to know, in plain words: looking for a robot, waiting for the host, "press A to start the
-    /// motors", connection lost... It flashes "GO!" when the motors start and then gets out of the way.
-    /// Hidden while the menu is open. Follows the head lazily, like the wheel.
+    /// you need to know, in plain words: looking for a robot, waiting for the host, "turn the key to start",
+    /// connection lost... It flashes "GO!" when the motors start and then gets out of the way.
+    /// In a game's lobby it asks you to turn the key when ready and counts who is; it also owns the race countdown
+    /// (<see cref="CountdownView"/>). Hidden while the menu is open. Follows the head lazily, like the wheel.
     /// </summary>
     public sealed class DriveHud : MonoBehaviour
     {
@@ -36,6 +37,11 @@ namespace ARRB.UI
             if (driver == null) driver = FindFirstObjectByType<RobotDriver>();
             if (tracker == null) tracker = FindFirstObjectByType<RobotTracker>();
             EnsureBuilt();
+            if (Application.isPlaying)
+            {
+                var cd = new GameObject("RaceCountdown").AddComponent<CountdownView>();
+                cd.Init(toonMaterial);
+            }
         }
 
         public void SetMaterial(Material toon) => toonMaterial = toon;
@@ -84,12 +90,19 @@ namespace ARRB.UI
                 var st = driver.State;
                 if (st != _last)
                 {
-                    if (st == RobotDriver.DriveState.Driving && _last != (RobotDriver.DriveState)(-1)) _goTimer = 1.4f;
+                    // (In a game the countdown already shouts GO!)
+                    if (st == RobotDriver.DriveState.Driving && _last != (RobotDriver.DriveState)(-1) && !Match.TryGetActive(out _))
+                        _goTimer = 1.4f;
                     _last = st;
                     _pop = 1f;
                 }
                 string name = RobotName(out var teamColor);
                 accent = teamColor;
+                if (Match.TryGetActive(out var match) && match.Phase != MatchPhase.Racing)
+                {
+                    msg = LobbyMessage(match, out accent);
+                    st = (RobotDriver.DriveState)(-2);   // skip the robot messages below
+                }
                 switch (st)
                 {
                     case RobotDriver.DriveState.Searching:
@@ -105,9 +118,11 @@ namespace ARRB.UI
                     case RobotDriver.DriveState.SafetyStop:
                         msg = $"<color={UiPalette.OrangeHex}>Safety stop</color> · <b>{name}</b> stopped itself"; accent = UiPalette.Orange; break;
                     case RobotDriver.DriveState.MotorsOff:
-                        msg = $"<b>{name}</b> ready · press <color={UiPalette.YellowHex}><b>A</b></color> to start the motors"; break;
+                        msg = $"<b>{name}</b> ready · <color={UiPalette.YellowHex}><b>turn the key</b></color> to start the motors"; break;
                     case RobotDriver.DriveState.Driving:
                         if (_goTimer > 0f) msg = $"<color={UiPalette.MintHex}><b>GO!</b></color>  <b>{name}</b> is yours";
+                        else if (SteeringWheel.CurrentGear == Gear.Neutral && !SteeringWheel.ShifterHeld)
+                            msg = $"In neutral · grab the lever and push it forward to <color={UiPalette.YellowHex}><b>D</b></color> to drive";
                         break;
                 }
             }
@@ -150,6 +165,21 @@ namespace ARRB.UI
             var mf = _dot.GetComponent<MeshFilter>();
             UiKit.Release(mf.sharedMesh);
             mf.sharedMesh = m.ToMesh("Dot");
+        }
+
+        static string LobbyMessage(IMatch m, out Color32 accent)
+        {
+            int players = Mathf.Max(1, m.PlayerCount), ready = Mathf.Min(m.ReadyCount, players);
+            if (m.Phase == MatchPhase.Countdown) { accent = UiPalette.Mint; return null; }   // the countdown says it all
+            if (!m.LocalReady)
+            {
+                accent = UiPalette.Yellow;
+                return $"<color={UiPalette.YellowHex}><b>Turn the key</b></color> when you're ready" +
+                       (players > 1 ? $" · {ready}/{players} ready" : "");
+            }
+            accent = UiPalette.Mint;
+            int waiting = players - ready;
+            return $"<color={UiPalette.MintHex}><b>Ready!</b></color> Waiting for {waiting} more player{(waiting == 1 ? "" : "s")}" + Dots();
         }
 
         string RobotName(out Color32 color)

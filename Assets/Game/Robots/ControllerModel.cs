@@ -211,15 +211,33 @@ namespace ARRB.Robots
         /// <summary>Animates showing/hiding, the glow while holding and the moving parts.</summary>
         public void Tick(bool want, bool holding, float dt)
         {
-            _show = Mathf.MoveTowards(_show, want ? 1f : 0f, dt / (want ? 0.22f : 0.15f));
-            bool active = _show > 0f;
-            if (Root.gameObject.activeSelf != active) Root.gameObject.SetActive(active);
-            if (!active) return;
-            Root.localScale = Vector3.one * Mathf.Max(0.001f, want ? UiKit.EaseOutBack(_show) : _show);
+            if (!TickShow(want, dt)) return;
             Animate(_triggerIn.ReadValue<float>(), _gripIn.ReadValue<float>(), _stickIn.ReadValue<Vector2>(),
                 _primaryIn.ReadValue<float>() > 0.5f, _secondaryIn.ReadValue<float>() > 0.5f,
                 _systemIn != null && _systemIn.ReadValue<float>() > 0.5f);
+            TickGlow(holding, dt);
+        }
 
+        /// <summary>Another player's controller: same show/hide and glow, fingers from the values they sent.</summary>
+        public void TickRemote(bool want, bool holding, float dt, float trigger, float grip)
+        {
+            if (!TickShow(want, dt)) return;
+            Animate(trigger, grip, Vector2.zero, false, false, false);
+            TickGlow(holding, dt);
+        }
+
+        bool TickShow(bool want, float dt)
+        {
+            _show = Mathf.MoveTowards(_show, want ? 1f : 0f, dt / (want ? 0.22f : 0.15f));
+            bool active = _show > 0f;
+            if (Root.gameObject.activeSelf != active) Root.gameObject.SetActive(active);
+            if (!active) return false;
+            Root.localScale = Vector3.one * Mathf.Max(0.001f, want ? UiKit.EaseOutBack(_show) : _show);
+            return true;
+        }
+
+        void TickGlow(bool holding, float dt)
+        {
             float glow = holding ? 1.2f : 1f;
             _glow = Mathf.MoveTowards(_glow, glow, dt * 3f);
             _block.SetColor(TintId, new Color(_glow, _glow, _glow, 1f));

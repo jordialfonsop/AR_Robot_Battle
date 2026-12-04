@@ -11,10 +11,12 @@ namespace ARRB.Robots
 {
     public enum DriveScheme
     {
-        /// <summary>Right trigger = forward, left trigger = reverse, left stick X = steer.</summary>
-        Triggers,
+        /// <summary>The gear lever beside the wheel is the throttle (D / N / R); wheel or left stick X steers.</summary>
+        Shifter = 0,
         /// <summary>Left stick Y = throttle, right stick X = steer.</summary>
-        Arcade,
+        Arcade = 1,
+        /// <summary>Right trigger = forward, left trigger = reverse, left stick X = steer.</summary>
+        Triggers = 2,
     }
 
     /// <summary>
@@ -22,9 +24,10 @@ namespace ARRB.Robots
     /// (keyboard / gamepad also work, for testing in the Editor against tools/robot_sim.py).
     ///
     /// Controls (Quest):  grab the virtual steering wheel (grips) and turn it to steer (<see cref="SteeringWheel"/>);
-    ///                    triggers = throttle · A or X = enable / disable motors · B or Y = E-STOP all robots
+    ///                    gear lever beside it (grip + push) = throttle: D drive, N stop, R reverse (<see cref="GearShifter"/>)
+    ///                    A or X = ready (in a game's lobby) / enable / disable motors · B or Y = E-STOP all robots
     ///                    left stick click = switch to the next robot (left stick X steers while the wheel isn't held)
-    /// Keyboard:          W/S throttle · A/D steer · E enable · Space E-STOP · Tab next robot
+    /// Keyboard:          W/S throttle · 1/2/3 = gear R/N/D · A/D steer · E ready / enable · Space E-STOP · Tab next robot
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class RobotDriver : MonoBehaviour
@@ -38,7 +41,9 @@ namespace ARRB.Robots
         [SerializeField] int beaconPort = RobotProtocol.BeaconPort;
 
         [Header("Driving")]
-        [SerializeField] DriveScheme scheme = DriveScheme.Triggers;
+        [SerializeField] DriveScheme scheme = DriveScheme.Shifter;
+        [Tooltip("Shifter scheme: reverse speed as a fraction of drive.")]
+        [SerializeField, Range(0.2f, 1f)] float reverseScale = 0.7f;
         [SerializeField, Range(0f, 0.5f)] float deadzone = 0.12f;
         [Tooltip("0 = linear, 1 = fully cubic (finer control near centre).")]
         [SerializeField, Range(0f, 1f)] float expo = 0.4f;
@@ -65,7 +70,7 @@ namespace ARRB.Robots
         float _nextDiscoveryPoll;
 
         InputAction _forward, _reverse, _steer, _arcadeThrottle, _arcadeSteer, _kbThrottle, _kbSteer;
-        InputAction _toggleEnable, _estop, _nextRobot;
+        InputAction _toggleEnable, _estop, _nextRobot, _gearR, _gearN, _gearD;
 
         /// <summary>Change the robot-beacon port before the component is enabled (tests, several apps on one PC).</summary>
         public void SetBeaconPort(int port) => beaconPort = port;
@@ -165,6 +170,7 @@ namespace ARRB.Robots
             }
 
             _awaitingGrant = -1;
+            UpdateMatch();
             if (VirtualRobotsBridge.IsActive)
             {
                 if (Link != null) DropLink();
@@ -182,16 +188,13 @@ namespace ARRB.Robots
 
             if (Link != null)
             {
-                if (Pressed(_toggleEnable))
+                if (_autoStartPending && sessionAllowsMotors && Link.State == RobotLinkState.Owned)
                 {
-                    if (Link.State == RobotLinkState.Owned && sessionAllowsMotors)
-                    {
-                        Link.Enabled = !Link.Enabled;
-                        Pulse(Link.Enabled ? 0.6f : 0.3f, Link.Enabled ? 0.12f : 0.06f);
-                        GameAudio.Play(Link.Enabled ? Sfx.MotorsOn : Sfx.MotorsOff);
-                    }
-                    else { Pulse(0.2f, 0.03f); GameAudio.Play(Sfx.Denied); }
+                    _autoStartPending = false;
+                    Link.Enabled = true;   // GO!
+                    Pulse(0.6f, 0.12f);
                 }
+                UpdateIgnition(Link.State == RobotLinkState.Owned && sessionAllowsMotors);
 
                 ReadDriveInput(out float throttle, out float steer);
                 Throttle = throttle;
@@ -331,6 +334,78 @@ namespace ARRB.Robots
             Debug.LogWarning("[ARRB] E-STOP sent");
         }
 
+        // ------------------------------------------------------------ match start (lobby, countdown, GO)
+        bool _inLobby, _autoStartPending;
+        MatchPhase _lastPhase = MatchPhase.Racing;
+
+        /// <summary>
+        /// In a game, A is the Ready button until the race starts; at GO the motors start by themselves (the gear
+        /// lever decides whether the kart moves).
+        /// </summary>
+        void UpdateMatch()
+        {
+            if (!Match.TryGetActive(out var m))
+            {
+                _inLobby = _autoStartPending = false;
+                _lastPhase = MatchPhase.Racing;
+                return;
+            }
+            var phase = m.Phase;
+            _inLobby = phase != MatchPhase.Racing;
+            if (phase == MatchPhase.Racing && _lastPhase != MatchPhase.Racing) _autoStartPending = true;
+            if (phase != MatchPhase.Racing) _autoStartPending = false;
+            _lastPhase = phase;
+
+        }
+
+        // ------------------------------------------------------------ ignition (the key beside the wheel)
+        bool _lastEngine;
+
+        bool MotorsEnabled => VirtualRobotsBridge.IsActive ? _virtualEnabled : Link != null && Link.Enabled;
+
+        /// <summary>
+        /// The ignition key (or E in the Editor) starts your kart. In the lobby the key means "ready"; during the
+        /// race it switches the motors. The key always shows the real state: if the motors stop for another reason
+        /// (e-stop, safety stop, back to the lobby) it turns itself back to OFF.
+        /// </summary>
+        void UpdateIgnition(bool motorsAllowed)
+        {
+            bool hasMatch = Match.TryGetActive(out var m);
+            bool lobby = _inLobby && hasMatch;
+            bool engine = lobby ? m.LocalReady : _autoStartPending || MotorsEnabled;
+            if (engine != _lastEngine) { _lastEngine = engine; SteeringWheel.SetKey(engine); }
+            // The key flashes while the game is waiting for it: to get ready in the lobby, or to start the motors.
+            SteeringWheel.KeyHint = !engine && (lobby || motorsAllowed);
+
+            bool on;
+            if (SteeringWheel.ConsumeKeyTurn(out on))
+            {
+                if (InputFocus.BlocksGameInput) { SteeringWheel.SetKey(engine); return; }
+            }
+            else if (Pressed(_toggleEnable)) { on = !engine; SteeringWheel.SetKey(on, feedback: true); }
+            else return;
+            if (on == engine) return;
+
+            if (lobby)
+            {
+                m.SetLocalReady(on);
+                Pulse(on ? 0.5f : 0.25f, 0.08f);
+                return;
+            }
+            if (on && !motorsAllowed)
+            {
+                Pulse(0.2f, 0.03f);
+                GameAudio.Play(Sfx.Denied);
+                SteeringWheel.SetKey(false);
+                return;
+            }
+            if (VirtualRobotsBridge.IsActive) _virtualEnabled = on;
+            else if (Link != null) Link.Enabled = on;
+            _lastEngine = on;
+            Pulse(on ? 0.6f : 0.3f, on ? 0.12f : 0.06f);
+            GameAudio.Play(on ? Sfx.MotorsOn : Sfx.MotorsOff);
+        }
+
         // ------------------------------------------------------------ virtual robots (simulated by the host)
         int _virtualRobot = -1;
         bool _virtualEnabled;
@@ -381,16 +456,13 @@ namespace ARRB.Robots
             bool granted = gate == null || gate.Query(robot) == RobotClaimDecision.Granted;
             bool allowed = granted && (gate == null || gate.MotorsAllowed(robot));
             if (!allowed) _virtualEnabled = false;
-            if (Pressed(_toggleEnable))
+            if (_autoStartPending && allowed)
             {
-                if (allowed)
-                {
-                    _virtualEnabled = !_virtualEnabled;
-                    Pulse(_virtualEnabled ? 0.6f : 0.3f, 0.1f);
-                    GameAudio.Play(_virtualEnabled ? Sfx.MotorsOn : Sfx.MotorsOff);
-                }
-                else { Pulse(0.2f, 0.03f); GameAudio.Play(Sfx.Denied); }
+                _autoStartPending = false;
+                _virtualEnabled = true;   // GO!
+                Pulse(0.6f, 0.12f);
             }
+            UpdateIgnition(allowed);
 
             ReadDriveInput(out float throttle, out float steer);
             Throttle = throttle;
@@ -417,13 +489,13 @@ namespace ARRB.Robots
             sb.Append($"<b>Robot #{_virtualRobot}</b>");
             if (VirtualRobotsBridge.Current.TryGetStatus((byte)_virtualRobot, out var s))
             {
-                string motor = !s.Enabled ? "<color=#AAAAAA>DISABLED (press A)</color>"
+                string motor = !s.Enabled ? "<color=#AAAAAA>DISABLED (turn the key)</color>"
                     : s.Failsafe ? "<color=#FF8800>FAILSAFE</color>"
                     : "<color=#44FF44>ENABLED</color>";
                 sb.Append($"  {motor}\nout L {s.LeftOut,4} R {s.RightOut,4}");
             }
             sb.Append($"\ncmd thr {Throttle:+0.00;-0.00} steer {Steer:+0.00;-0.00}");
-            sb.Append("\nA: enable  B: e-stop  L-stick click: next robot");
+            sb.Append("\nKey: start  B: e-stop  L-stick click: next robot");
             return sb.ToString();
         }
 
@@ -432,6 +504,20 @@ namespace ARRB.Robots
         {
             if (InputFocus.BlocksGameInput) { throttle = steer = 0; return; }
             float t, s;
+            if (_gearR.WasPressedThisFrame()) SteeringWheel.SetGear(Gear.Reverse);
+            if (_gearN.WasPressedThisFrame()) SteeringWheel.SetGear(Gear.Neutral);
+            if (_gearD.WasPressedThisFrame()) SteeringWheel.SetGear(Gear.Drive);
+            if (scheme == DriveScheme.Shifter)
+            {
+                t = GearShifter.ThrottleFor(SteeringWheel.CurrentGear, reverseScale);
+                s = _steer.ReadValue<float>();
+                s = Shape(s) + _kbSteer.ReadValue<float>() * 0.6f;
+                t += _kbThrottle.ReadValue<float>() * 0.6f;
+                if (SteeringWheel.IsHeld) s = SteeringWheel.Steer;
+                throttle = Mathf.Clamp(t, -1f, 1f);
+                steer = Mathf.Clamp(s * steerScale, -1f, 1f);
+                return;
+            }
             if (scheme == DriveScheme.Triggers)
             {
                 t = _forward.ReadValue<float>() - _reverse.ReadValue<float>();
@@ -490,8 +576,7 @@ namespace ARRB.Robots
             _kbSteer.AddCompositeBinding("1DAxis").With("Negative", "<Keyboard>/leftArrow").With("Positive", "<Keyboard>/rightArrow");
 
             _toggleEnable = new InputAction("ToggleEnable", InputActionType.Button);
-            _toggleEnable.AddBinding("<XRController>{RightHand}/primaryButton");
-            _toggleEnable.AddBinding("<XRController>{LeftHand}/primaryButton");
+            // On the Quest the ignition key starts the kart; these are for the Editor.
             _toggleEnable.AddBinding("<Keyboard>/e");
             _toggleEnable.AddBinding("<Gamepad>/buttonSouth");
 
@@ -505,6 +590,10 @@ namespace ARRB.Robots
             _nextRobot.AddBinding("<XRController>{LeftHand}/thumbstickClicked");
             _nextRobot.AddBinding("<Keyboard>/tab");
             _nextRobot.AddBinding("<Gamepad>/select");
+
+            _gearR = new InputAction("GearReverse", InputActionType.Button, "<Keyboard>/1");
+            _gearN = new InputAction("GearNeutral", InputActionType.Button, "<Keyboard>/2");
+            _gearD = new InputAction("GearDrive", InputActionType.Button, "<Keyboard>/3");
         }
 
         IEnumerable<InputAction> AllActions()
@@ -513,6 +602,7 @@ namespace ARRB.Robots
             yield return _arcadeThrottle; yield return _arcadeSteer;
             yield return _kbThrottle; yield return _kbSteer;
             yield return _toggleEnable; yield return _estop; yield return _nextRobot;
+            yield return _gearR; yield return _gearN; yield return _gearD;
         }
 
         // ------------------------------------------------------------ feedback
@@ -561,7 +651,7 @@ namespace ARRB.Robots
             if (_awaitingGrant == Link.RobotId) sb.Append("  <color=#FFAA00>waiting for host</color>");
             if (Link.TryGetTelemetry(out var t, out double age))
             {
-                string motor = !t.Enabled ? "<color=#AAAAAA>DISABLED (press A)</color>"
+                string motor = !t.Enabled ? "<color=#AAAAAA>DISABLED (turn the key)</color>"
                     : t.Failsafe ? "<color=#FF8800>FAILSAFE</color>"
                     : "<color=#44FF44>ENABLED</color>";
                 sb.Append($"  {motor}");

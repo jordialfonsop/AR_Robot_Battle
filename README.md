@@ -113,13 +113,16 @@ The full design is in [docs/GAME_PLAN.md](docs/GAME_PLAN.md).
 AR_Robot_Battle/                 repo root = Unity project
 ├─ Assets/Game/
 │  ├─ Robots/                    RobotProtocol, RobotDiscovery, RobotLink, RobotDriver, RobotStatusHud,
-│  │                             SteeringWheel, ControllerModel (cartoon controllers on the wheel)
+│  │                             SteeringWheel, ControllerModel (cartoon controllers on the wheel),
+│  │                             GearShifter (D/N/R lever), IgnitionKey, RemoteRig, Match (lobby → countdown → racing rules)
 │  ├─ Tracking/                  PassthroughTagTracker, AprilTagDetector, TagGeometry, ArenaFrame,
 │  │                             RobotTracker, RobotFusionFilter, RobotOdometry(Feeder),
 │  │                             RobotHologram, TrackingDebugHud
 │  ├─ Networking/                ArenaSession, SessionDiscovery, NetworkedRobot, NetSessionState,
+│  │                             PlayerRigState + RemoteRigs (other players' wheels and controllers),
 │  │                             ArenaAnchorSync, VirtualRobotSimulator
 │  ├─ UI/                        MainMenu (pages + navigation), MenuView, TitleScreen, DriveHud,
+│  │                             CountdownView (3‑2‑1‑GO),
 │  │                             DebugPanels (developer mode), UiKit (palette, meshes, labels),
 │  │                             ArenaSetupTool
 │  ├─ Visuals/                   low-poly karts (VehicleFactory, RobotVehicles), ArenaDecor, LowPolyMesh,
@@ -365,7 +368,7 @@ python tools/drive_test.py --robot 1
    |---|---|
    | **Preferred Robot Id** | `1` = Red, `2` = Blue, `0` = first free robot |
    | **Manual Address** | Set a robot's IP to skip discovery |
-   | **Scheme** | `Triggers` (default) or `Arcade` |
+   | **Scheme** | `Shifter` (default: the gear lever is the throttle), `Arcade` or `Triggers` |
    | **Dead zone, Expo, Steer Scale, Speed Cap** | Driving feel |
 
 6. **File → Build Profiles → Android → Scene List**: add the scene.
@@ -402,7 +405,8 @@ controllers work in Play mode too.
    PC), and launch the app. It appears under **Library → Unknown Sources** if it isn't running
    already.
 5. The status label on your left controller shows the robot list, then the claimed robot.
-6. Press **A** to enable the motors and drive with the triggers.
+6. Turn the **ignition key** (left of the steering wheel) when you're ready. After the 3‑2‑1 countdown the
+   motors start: grab the gear lever, push it forward to **D** and steer.
 
 For two players, install the same build on both headsets. Each player claims a different robot:
 the first free one by default, or click the left stick to switch.
@@ -459,11 +463,17 @@ camera. Design and tuning details are in [docs/TRACKING.md](docs/TRACKING.md).
 5. **Build and run** (or press Play over Quest Link; the camera API works over Link too). Allow
    the camera permission when the headset asks.
 6. **Calibrate the arena** (turn on developer mode first if you want to watch the debug panel):
-   1. Stand where you'll play, look at the arena marker and hold still for about a second. The
-      debug panel shows `calibrating n/30`.
+   1. There's nothing to start: from launch the app looks for the arena marker. Look at it and hold
+      still for about a second (the debug panel shows `calibrating n/30`). If you start **Play solo** before
+      that, the karts get a stand-in arena 1.2 m in front of you, and it jumps onto the marker as soon as
+      the marker is measured (the menu's status line says "look at the marker to place it" until then).
    2. When it's done, the arena outline and a forward arrow appear on the play surface.
    3. To recalibrate, give the **right thumbstick** a short click (or press **C** in the Editor). Holding
       it for a second toggles developer mode instead.
+   4. **Moving the marker moves the arena.** After calibration the marker keeps being tracked: slide or turn
+      it more than 2 cm / 3° and the arena glides after it in real time. Once the marker has been still for
+      about a second, the new pose is committed (and re‑shared with the other players as a new anchor).
+      An arena you placed by hand ignores the marker until you calibrate with it again.
 7. **Look at a robot:** a ring and heading arrow in its colour should sit around the physical robot
    and follow it while you drive.
    - The debug panel shows each robot's arena position, heading, speed and *size err*. A large size
@@ -500,8 +510,19 @@ details are in [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
      Marker`). Look at the marker.
    - The *marker check* line should stay within a couple of centimetres.
 6. **Robots:** each player is **granted a different robot by the host**. A robot another player
-   owns is skipped. Press **A** to enable yours. Both players see both robots' holograms; when you
-   can't see a robot yourself, the host's pose is shown.
+   owns is skipped. Both players see both robots' holograms; when you can't see a robot yourself, the
+   host's pose is shown.
+7. **See each other's rigs:** each headset sends its steering wheel, gear lever, ignition key and controller
+   poses relative to the arena (the frame the marker and the shared anchor give every headset), about 20
+   times a second. The other player's rig is drawn where they really stand, moving as they drive, with the
+   hub in their kart's colour. It needs the arena set on both headsets, and fades out if a player stops
+   sending (left, or lost the arena).
+8. **Ready up:** each player turns their **ignition key** to ON when ready (back to OFF to un-ready). The drive badge says
+   who you're waiting for. Once **every** player is ready, a big **3, 2, 1, GO!** counts down on every
+   headset on the shared session clock, and at GO everyone's motors start together.
+   - If someone un-readies or a new player joins during the countdown, it goes back to the lobby.
+   - The host can send everyone back to the lobby with **Menu → Back to lobby**.
+   - Before GO the motors stay off (the host enforces this), so nobody gets a head start.
 
 ### 14. Main menu, arena setup and virtual robots
 
@@ -525,7 +546,7 @@ While the menu is open, the controllers don't drive the robot.
 | **Join a game** | anyone | List the games found on this Wi‑Fi and join one. |
 | **Arena** → **Scan the marker** | host | Use the printed arena marker, lying flat where you'll play. |
 | **Arena** → **Place by hand** | host | Place, rotate and size the play area on any flat surface, without the marker (see below). |
-| **Settings** → **Sound** / **Occlusion** | anyone | Music and effects, effects only or muted; real‑world occlusion on or off. |
+| **Settings** → **Sound** / **Occlusion** / **Controls** | anyone | Music and effects, effects only or muted; real‑world occlusion on or off; key left and lever right, or the other way round. |
 
 In a game the menu becomes **Paused**: **Resume**, **Arena** (host), **Settings** and **Leave game**.
 The line under the title says what's going on, e.g. `Hosting · 2 players · real robots · Arena 1.2 × 0.8 m`.
@@ -565,6 +586,9 @@ a table, a platform.
   rotate and resize the arena but not change its height. The label says "height set by the marker".
 - **By hand, without a marker:** you touch the surface with the controller (grip).
 - The Quest's own floor is only used as a starting guess before any arena is set.
+- **Floor guard:** a marker on the floor that measures slightly below the headset's floor (or less than
+  8 cm above it) is snapped onto the floor, so the arena and karts never sink under it and the
+  passthrough occlusion stays right. The Console logs the correction.
 
 When you confirm, the arena takes that pose and size. The size is shared with every player, and the
 pose is shared as a spatial anchor, as with marker calibration.
@@ -574,19 +598,19 @@ pose is shared as a spatial anchor, as with marker calibration.
   - mixing, speed cap and ramp
   - motors stop 250 ms after the last command
   - the robot disables itself after 1 s without commands
-- Robots stay inside the arena and don't overlap. If no arena is set, one is placed 1.2 m in front of
-  the host.
-- Each player is granted a robot by the host and drives it with the normal controls (**A** to enable,
-  triggers + left stick to drive). Driving input goes through the network to the host.
+- Robots stay inside the arena and don't overlap. If no arena is set, a stand-in is placed 1.2 m in front
+  of the host until the arena marker is seen.
+- Each player is granted a robot by the host and drives it with the normal controls (ignition key to get
+  ready, gear lever + wheel to drive). Driving input goes through the network to the host.
 - Every headset draws the robots at the host's replicated pose, so what you see is what the netcode
   delivers (see **Visuals** below).
 - The left status panel (developer mode) shows `VIRTUAL ROBOTS`, your robot, its motor state and your inputs.
 
 **Testing the controls with one headset:**
-1. Choose **Play solo**. The menu closes and two virtual karts appear in an arena 1.2 m in front of you.
-   - If you set up the arena first, they appear in your arena instead.
-2. Press **A** to enable your kart. Its name tag shows **YOU**.
-3. Grab the **steering wheel** floating in front of you with the grips, and drive with the triggers.
+1. Choose **Play solo**. The menu closes and two virtual karts appear in your arena (or a stand-in 1.2 m in
+   front of you, until you look at the marker).
+2. Turn the **ignition key** to get ready; the countdown runs and your kart starts at GO. Its name tag shows **YOU**.
+3. Grab the **gear lever** with one grip and push it forward to **D**, then steer with the **wheel** (or the left stick).
 4. Click the left thumbstick to take over the other kart.
 
 The simulated karts move at real e‑puck speed (max 12.9 cm/s), so what you feel matches the real robots.
@@ -605,12 +629,13 @@ the cameras. The kart is slightly bigger than an e‑puck, so it covers the real
 **Real‑world occlusion (Quest 3 / 3S).** The headset's live depth map of the room (Meta Depth API) hides
 the virtual things that are behind real ones: your hand, a chair, the other player, the edge of the table.
 - **Behind or in front:** a kart that drives behind a box on the arena disappears behind it. One that
-  drives in front of the box stays visible. A real point hides a virtual one as soon as it is about 1 cm
-  closer, with no distance bias.
-- **Ignored on purpose:** the arena surface itself (anything within 2 cm of it, or below it) and the real
-  robots under their karts never hide anything.
+  drives in front of the box stays visible. A real point hides a virtual one once it is about 2 cm closer
+  (plus 2 cm per metre of distance, because the depth map gets noisier further away).
+- **Ignored on purpose:** the arena surface itself (anything within 5 cm of it plus 2 cm per metre, or below
+  it) and the real robots under their karts never hide anything. Without that margin the noisy real floor
+  pokes "in front" of the arena floor and the arena flickers.
 - **How it works:** the shader test is in `Assets/Game/Shaders/ARRBOcclusion.hlsl`. The tuning (tolerance,
-  softness, surface margin) is on `RealWorldOcclusion`.
+  softness, surface margin, noise per metre) is on `RealWorldOcclusion`.
 - **Limits:** depth is coarser than the camera image and lags fast motion a little, so very thin objects
   (fingers, cables) are fuzzy occluders.
 - **Toggle:** **Settings → Occlusion** in the menu. The debug panel (developer mode) shows its state.
@@ -631,7 +656,7 @@ resolution per axis), with foveated rendering off and 4× MSAA.
 - **Squeeze the grip** on one or both controllers near the rim and turn it like a car wheel. 90° each way
   is full lock, where the wheel stops with a click of vibration.
 - Let go and it springs back to the centre.
-- **Triggers** are still the throttle: index fingers on the triggers, middle fingers on the grips.
+- The throttle is the **gear lever** beside it (below).
 - It glides back in front of you if you turn or walk away, but never while you hold it. It hides while
   the menu is open.
 - While nobody holds it, the left stick still steers.
@@ -640,6 +665,28 @@ resolution per axis), with foveated rendering off and 4× MSAA.
   one: cream body, violet face, pink A/X and grip, cyan B/Y, yellow stick and trigger. Its trigger, grip, stick
   and buttons follow your fingers, and it brightens while it holds the wheel. It disappears again when you
   move away. `SteeringWheel` → *Controllers Always* keeps them on the whole time you drive.
+
+**Ignition key.** A dash pod sits to the left of the wheel with a yellow key and a pink key fob. It replaces
+the A button for starting your kart.
+- Squeeze the grip with a hand on the key and **twist your wrist clockwise**, like starting a car. Past
+  halfway it clicks to **ON** with a starter crank and a rev; twist it back to **OFF** to switch off.
+- In the lobby, ON means *ready*. In the race it turns the motors on and off. If the motors stop for
+  another reason (e‑stop, safety stop, back to the lobby) the key turns itself back to OFF.
+- While the game is waiting for you to turn it (to get ready, or to start the motors), the key flashes: a
+  pulsing yellow ring around the barrel, a pink arrow nudging clockwise and a bouncing **TURN!**.
+- **E** does the same in the Editor.
+
+**Gear lever.** An automatic-style shifter sits to the right of the wheel: a violet console with
+**D / N / R** gates and a pink ball knob.
+- Squeeze the grip with a hand near the knob and **push it forward for D** (drive), **middle for N**
+  (stopped), **pull it back towards you for R** (reverse, 70 % speed). The kart runs at the gear's speed,
+  so you only steer.
+- It clicks into each gate with a clunk and a buzz, and the active letter lights up yellow. Let go and it
+  stays in that gear.
+- Hold the wheel with the other hand, or let go of the wheel and steer with the left stick.
+- Hiding the wheel (menu, motors off) drops it back to **N**. Keys **1 / 2 / 3** pick R / N / D in the Editor.
+- The *Triggers* scheme (inspector) brings back trigger throttle.
+- **Settings → Controls** swaps the sides: lever on the left and key on the right. The choice is remembered.
 
 **Sound and music.** All of the game's audio is original and synthesised from code by
 `tools/audio/make_game_audio.py`, in the same bright, toy-like style as the visuals.
@@ -652,7 +699,9 @@ resolution per axis), with foveated rendering off and 4× MSAA.
   sounds come from where the kart is.
 - **Feedback:** menu ticks and swooshes; the wheel's grab, release and lock clicks; motors on (power-up)
   and off (power-down); e-stop alarm; robot connected or lost; "not allowed" buzz; arena calibrated
-  (sparkle) or marker problem ("uh-oh"); a fanfare when a game starts; players joining or leaving.
+  (sparkle) or marker problem ("uh-oh"); a fanfare when a game starts; players joining or leaving;
+  the gear lever's clunk; the ignition's starter crank and rev (and spin-down when you switch off); countdown
+  beeps and the GO! chord.
 - **Settings → Sound** in the menu switches between *music + sfx*, *sfx only* and *muted*. The choice
   is remembered.
 - **Changing the sounds:** edit the generator and run `python tools/audio/make_game_audio.py` (needs
@@ -664,11 +713,10 @@ resolution per axis), with foveated rendering off and 4× MSAA.
 
 | Quest 3 | Keyboard / gamepad | Action |
 |---|---|---|
-| Right trigger | W / ↑ / right trigger | Forward |
-| Left trigger | S / ↓ / left trigger | Reverse |
+| **Grip** on the ignition key + twist clockwise / back | E / gamepad South | Lobby: ready / not ready. Race: motors on / off |
+| **Grip** on the gear lever: push to **D** / pull to **R** / middle **N** | 3 / 1 / 2 (W / S nudge) | Drive / reverse / stop |
 | **Grip** on the steering wheel + turn it | — | Steer (90° = full lock; springs back when released) |
 | Left thumbstick X (when the wheel isn't held) | A / D / ← / → / left stick | Steer |
-| **A** or **X** | E / gamepad South | Enable / disable motors |
 | **B** or **Y** | Space / gamepad East | **E‑STOP every robot** |
 | Left thumbstick click | Tab / Select | Release and switch to the next robot |
 | Right thumbstick click (short) | C | Recalibrate the arena (look at the arena marker) |
@@ -677,8 +725,9 @@ resolution per axis), with foveated rendering off and 4× MSAA.
 | — | H / J / L (Editor) | Multiplayer: host / join / leave the session |
 
 - **Arcade** scheme (set in the inspector): left stick Y is throttle and right stick X is steering.
-- Taking the headset off or opening the system menu disables the robot. Press **A** again to
-  re-enable it.
+- **Triggers** scheme (set in the inspector): right trigger forward, left trigger reverse.
+- Taking the headset off or opening the system menu disables the robot (the key goes back to OFF). Turn the
+  key again to re-enable it.
 - If the link drops, the robot also comes back disabled when the connection returns.
 
 ## Running the tests
@@ -749,7 +798,7 @@ cd firmware/robot; pio run
 |---|---|
 | `No robot found` from `drive_test.py` | Is the PC on the same subnet as the robot? Check the robot's serial monitor for its IP and use `--ip <ip>`. Allow Python through the Windows firewall. Make sure the router has no client/AP isolation. |
 | `Claim refused` / status says *Refused* | Another app owns the robot. Close it, or wait 2 s after it stops sending. Click the left stick to try the next robot. |
-| The robot is claimed but won't move | Motors are disabled until you press **A** / **E**. If the status says **FAILSAFE**, drive commands aren't arriving (Wi‑Fi problem). |
+| The robot is claimed but won't move | Motors are disabled until you turn the ignition key (**E** in the Editor), and the gear lever must be in **D** or **R**. If the status says **FAILSAFE**, drive commands aren't arriving (Wi‑Fi problem). |
 | The Quest app never finds robots | Add the `CHANGE_WIFI_MULTICAST_STATE` permission (step 8.6), check the Quest is on the same Wi‑Fi, or set **Manual Address** on the `RobotDriver`. |
 | The Editor finds the simulator but the Quest doesn't | Windows firewall: allow `python.exe` on private networks. Also check that the PC's network profile is *Private*. |
 | `epuck_bridge.py --probe` gets no answer | Robot off or out of range, wrong COM port (use the **Outgoing** one), or the selector isn't on the sercom position. The first connection can take a few seconds. |

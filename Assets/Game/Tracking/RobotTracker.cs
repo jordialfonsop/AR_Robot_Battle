@@ -187,10 +187,10 @@ namespace ARRB.Tracking
             {
                 if (s.TagId == arenaTagId)
                 {
-                    // While calibrating, the marker defines the surface: solve it on a reference plane below the
-                    // camera (any will do, the calibrator measures the real height from the marker's size).
-                    // Otherwise solve it on the current surface to check the arena still lines up.
-                    float markerPlaneY = arena.IsCalibrating ? s.CameraPosition.y - 1f : arena.SurfaceY;
+                    // The marker defines the surface: solve it on a reference plane below the camera (any will do,
+                    // the calibrator measures the real height from the marker's size). Used to calibrate, then to
+                    // keep following the marker live when it is moved.
+                    float markerPlaneY = s.CameraPosition.y - 1f;
                     if (TagGeometry.SolveOnHorizontalPlane(s.R0, s.R1, s.R2, s.R3, markerPlaneY, arenaTagSize, out var a))
                     {
                         bool flat = !TagGeometry.TryGetTilt(s.R0, s.R1, s.R2, s.R3, arenaTagSize, out float tilt)
@@ -204,8 +204,10 @@ namespace ARRB.Tracking
                         if (arena.IsCalibrating) arena.AddCalibrationSample(a, s.CameraPosition);
                         else if (arena.IsCalibrated)
                         {
+                            arena.AddLiveSample(a, s.CameraPosition);
                             // Verification: where does the marker land in the current arena frame? ~0 when aligned.
-                            ArenaMarkerOffset = arena.WorldToArena(a.Center);
+                            float k = (s.CameraPosition.y - arena.SurfaceY) / Mathf.Max(1e-4f, s.CameraPosition.y - a.PlaneY);
+                            ArenaMarkerOffset = arena.WorldToArena(s.CameraPosition + (a.Center - s.CameraPosition) * k);
                             ArenaMarkerYawError = arena.WorldYawToArena(a.YawDegrees);
                             ArenaMarkerCheckTime = s.CaptureTime;
                         }

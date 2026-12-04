@@ -289,11 +289,14 @@ namespace ARRB.Visuals
                 p = new Puff { T = go.transform };
                 _puffs.Add(p);
             }
-            p.T.gameObject.SetActive(true);
-            p.T.position = pos;
             p.Age = 0;
             p.Life = Random.Range(0.35f, 0.55f);
             p.Size = size * Random.Range(0.8f, 1.2f);
+            // Start tiny: the puff mesh is a 1 m ball, and UpdatePuffs has already run this frame, so a new puff
+            // would otherwise be drawn once at full size (a big white sphere flashing on the kart).
+            p.T.localScale = Vector3.one * p.Size * 0.01f;
+            p.T.position = pos;
+            p.T.gameObject.SetActive(true);
             p.Drift = new Vector3(Random.Range(-0.02f, 0.02f), Random.Range(0.02f, 0.05f), Random.Range(-0.02f, 0.02f));
         }
 
